@@ -1,0 +1,138 @@
+# Tomato Live (New)
+
+A completely fresh, independent full-stack food delivery platform built from scratch for the **AccioJob India AI Open Round 2 Backend Software Engineer** assignment.
+
+> Built in an isolated directory (`Tomato-Live-New`) with a dedicated PostgreSQL database (`tomato_live_new`). No files, tables, or logic from any prior project were reused or modified.
+
+---
+
+## Features Implemented
+
+- **M1 — Authentication & RBAC**: Customer, Restaurant, and Rider registration & login, bcrypt password hashing, JWT authentication, Zod validation, role-based access control.
+- **M2 — Order Management**: Server-side total calculation, menu price snapshots, `Idempotency-Key` duplicate prevention (with payload-hash mismatch `409 Conflict`), strict state machine transitions per role, ownership enforcement, full audit history (`order_history`).
+- **M3 — Rider Location**: GPS coordinate validation, PostgreSQL time-series trail (`rider_locations`), latest-coord denormalization on `riders`, Redis TTL caching (60s), and offline detection sweep after 60 seconds of inactivity.
+- **M4 — Dispatch Engine**: Haversine nearest-rider selection, capacity enforcement (`active_order_count < max_active_orders`), partial unique index guaranteeing at most one `PENDING` offer per order, 30-second offer TTL, transactional accept/reject (`SELECT ... FOR UPDATE`), timeout expiry, automatic reassignment, and BullMQ background workers.
+- **M5 — Live Tracking (Socket.IO)**: JWT-authenticated Socket.IO handshake, strict DB-verified `order:<id>` room authorization, live rider GPS broadcasts, order status pushes, payment update events, and dynamic Haversine ETA updates.
+- **M6 — Payments & Webhooks**: Provider-independent payment records (never stores card numbers, CVV, expiry, or PANs), raw-body HMAC-SHA256 webhook verification (`crypto.timingSafeEqual`), idempotent `webhook_events` deduplication (`UNIQUE(provider, event_id)`), safe state transitions, and dev-only mock webhook simulation.
+- **M7 — AI Customer Support**: Queries the real PostgreSQL database strictly scoped to the authenticated customer, classifies delays (`ON_TIME`, `SLIGHT_DELAY`, `MODERATE_DELAY`, `SEVERE_DELAY`), integrates with any OpenAI-compatible provider via env vars, and falls back deterministically to grounded DB answers when no API key is set.
+- **Swagger / OpenAPI**: Interactive documentation served at `/api-docs` (raw JSON at `/api-docs.json`).
+- **Frontend (React + Vite)**: Responsive Customer, Restaurant, and Rider dashboards wired to live backend APIs and Socket.IO.
+
+---
+
+## Folder Structure
+
+```text
+Tomato-Live-New/
+├── backend/
+│   ├── migrations/
+│   │   └── 001_initial_schema.sql
+│   ├── src/
+│   │   ├── config/          # env, db, redis, swagger
+│   │   ├── controllers/     # HTTP route handlers
+│   │   ├── middleware/      # auth, validate, errorHandler, asyncHandler
+│   │   ├── queues/          # BullMQ dispatch queue
+│   │   ├── routes/          # Express route definitions
+│   │   ├── services/        # Core domain business logic & state machine
+│   │   ├── sockets/         # JWT-secured Socket.IO server & room guards
+│   │   ├── utils/           # crypto, geo, errors, logger, migrate, seed
+│   │   ├── validators/      # Zod request schemas & metadata sanitizer
+│   │   ├── workers/         # BullMQ dispatch worker & sweep jobs
+│   │   ├── app.js           # Express app assembly
+│   │   └── server.js        # HTTP + Socket.IO + Redis + Worker bootstrap
+│   ├── tests/               # Unit + end-to-end integration tests
+│   ├── .env.example
+│   └── package.json
+├── frontend/
+│   ├── src/
+│   │   ├── components/      # Navbar, OrderTracker, SupportChat
+│   │   ├── context/         # AuthContext
+│   │   ├── hooks/           # useSocket
+│   │   ├── pages/           # AuthPage, Customer, Restaurant, Rider Dashboards
+│   │   ├── services/        # api.js, socket.js
+│   │   ├── App.jsx
+│   │   ├── main.jsx
+│   │   └── styles.css
+│   ├── .env.example
+│   ├── index.html
+│   ├── vite.config.js
+│   └── package.json
+├── docker-compose.yml       # Optional fresh Postgres 16 + Redis 7
+├── ARCHITECTURE.md
+└── README.md
+```
+
+---
+
+## Local Development Setup
+
+### 1. Prerequisites
+- Node.js `>= 18`
+- PostgreSQL `>= 14` (dedicated database named `tomato_live_new`)
+- Redis `>= 6` (optional in dev; BullMQ & location TTL cache activate automatically when reachable)
+
+### 2. Optional: Start fresh PostgreSQL & Redis with Docker
+```bash
+docker compose up -d
+```
+This runs PostgreSQL on `localhost:5433` (or change to `5432`) and Redis on `localhost:6379` exclusively for `tomato_live_new`.
+
+### 3. Database Setup (without Docker)
+Create a brand-new dedicated database (do NOT touch any old database):
+```sql
+CREATE DATABASE tomato_live_new;
+```
+
+### 4. Backend Setup
+```bash
+cd backend
+cp .env.example .env
+# Edit .env with your DATABASE_URL, REDIS_URL, JWT_SECRET, PAYMENT_WEBHOOK_SECRET
+npm install
+npm run migrate
+npm run seed          # Optional: inserts demo customer, 2 restaurants, menus, 2 riders
+npm run dev           # Starts API + Socket.IO on http://localhost:5001
+```
+
+Swagger UI: `http://localhost:5001/api-docs`  
+Health Check: `http://localhost:5001/health`
+
+### 5. Frontend Setup
+```bash
+cd frontend
+cp .env.example .env
+npm install
+npm run dev           # Starts Vite UI on http://localhost:5173
+```
+
+### 6. Seeded Demo Accounts (password: `DemoPass@123`)
+- Customer: `customer@tomatolive.dev`
+- Restaurant: `spicegarden@tomatolive.dev`, `trattoria@tomatolive.dev`
+- Rider: `rider1@tomatolive.dev`, `rider2@tomatolive.dev`
+
+---
+
+## Running Automated Tests
+
+```bash
+cd backend
+npm test
+```
+
+Unit tests (`orderState`, `geo`, `crypto-payment`, `support`) run standalone without any DB.  
+Integration tests (`integration.test.js`) execute full M1–M7 flows automatically when `DATABASE_URL` points to a running `tomato_live_new` PostgreSQL instance.
+
+---
+
+## Environment Variables (External Credentials)
+
+| Variable | Required | Notes |
+| --- | --- | --- |
+| `DATABASE_URL` | Yes | Dedicated `tomato_live_new` PostgreSQL connection string |
+| `REDIS_URL` | Optional | Enables BullMQ dispatch worker & 60s rider TTL cache |
+| `JWT_SECRET` | Yes (prod) | Strong random secret (min 32 chars) |
+| `PAYMENT_WEBHOOK_SECRET` | Yes (prod) | HMAC-SHA256 secret shared with payment provider |
+| `PAYMENT_PROVIDER` | Optional | `mock` (default), `stripe`, `razorpay`, or `custom` |
+| `AI_PROVIDER_API_KEY` | Optional | Enables OpenAI-compatible LLM replies; falls back safely to grounded DB responses when empty |
+| `AI_PROVIDER_BASE_URL` | Optional | Defaults to `https://api.openai.com/v1` |
+| `AI_MODEL` | Optional | Defaults to `gpt-4o-mini` |

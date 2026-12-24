@@ -1,0 +1,448 @@
+import React, { useEffect, useState, useCallback } from 'react';
+import { apiFetch, formatINR } from '../services/api';
+import { useAuth } from '../context/AuthContext';
+import OrderTracker from '../components/OrderTracker';
+import SupportChat from '../components/SupportChat';
+import CustomerProfile from '../components/CustomerProfile';
+
+export default function CustomerDashboard({ activeTab, setActiveTab, socket }) {
+  const { user } = useAuth();
+  const [restaurants, setRestaurants] = useState([]);
+  const [selectedRestaurant, setSelectedRestaurant] = useState(null);
+  const [search, setSearch] = useState('');
+  const [cuisineFilter, setCuisineFilter] = useState('');
+  const [onlyOpen, setOnlyOpen] = useState(true);
+  const [cart, setCart] = useState([]);
+  const [orders, setOrders] = useState([]);
+  const [trackingOrderId, setTrackingOrderId] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [success, setSuccess] = useState('');
+  const [placing, setPlacing] = useState(false);
+
+  const [deliveryAddress, setDeliveryAddress] = useState(
+    user?.customer?.defaultAddress || '42 Indiranagar 100ft Rd, Bengaluru'
+  );
+  const [deliveryLat, setDeliveryLat] = useState(user?.customer?.latitude ?? 12.9716);
+  const [deliveryLng, setDeliveryLng] = useState(user?.customer?.longitude ?? 77.6412);
+  const [instructions, setInstructions] = useState('');
+
+  useEffect(() => {
+    if (user?.customer?.defaultAddress) setDeliveryAddress(user.customer.defaultAddress);
+    if (user?.customer?.latitude != null) setDeliveryLat(user.customer.latitude);
+    if (user?.customer?.longitude != null) setDeliveryLng(user.customer.longitude);
+  }, [user?.customer?.defaultAddress, user?.customer?.latitude, user?.customer?.longitude]);
+
+  const loadRestaurants = useCallback(async () => {
+    setLoading(true);
+    try {
+      const params = new URLSearchParams();
+      if (search.trim()) params.set('search', search.trim());
+      if (cuisineFilter) params.set('cuisine', cuisineFilter);
+      if (onlyOpen) params.set('onlyOpen', 'true');
+      const qs = params.toString() ? `?${params.toString()}` : '';
+      const res = await apiFetch(`/api/restaurants${qs}`);
+      setRestaurants(res.data);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setLoading(false);
+    }
+  }, [search, cuisineFilter, onlyOpen]);
+
+  const loadOrders = useCallback(async () => {
+    try {
+      const res = await apiFetch('/api/orders');
+      setOrders(res.data);
+    } catch (err) {
+      setError(err.message);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadRestaurants();
+    loadOrders();
+  }, [loadRestaurants, loadOrders]);
+
+  const openRestaurant = async (restId) => {
+    setError('');
+    try {
+      const res = await apiFetch(`/api/restaurants/${restId}`);
+      setSelectedRestaurant(res.data);
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
+  const addToCart = (item) => {
+    setError('');
+    setSuccess('');
+    if (cart.length > 0 && cart[0].restaurantId !== item.restaurant_id) {
+      if (!window.confirm('Clear your current cart to add items from this restaurant?')) return;
+      setCart([{ ...item, restaurantId: item.restaurant_id, quantity: 1 }]);
+      return;
+    }
+    setCart((prev) => {
+      const existing = prev.find((c) => c.id === item.id);
+      if (existing) {
+        return prev.map((c) => (c.id === item.id ? { ...c, quantity: c.quantity + 1 } : c));
+      }
+      return [...prev, { ...item, restaurantId: item.restaurant_id, quantity: 1 }];
+    });
+  };
+
+  const updateQty = (itemId, delta) => {
+    setCart((prev) =>
+      prev
+        .map((c) => (c.id === itemId ? { ...c, quantity: c.quantity + delta } : c))
+        .filter((c) => c.quantity > 0)
+    );
+  };
+
+  const subtotalCents = cart.reduce((sum, c) => sum + c.price_cents * c.quantity, 0);
+  const deliveryFeeCents = cart.length ? 4000 : 0;
+  const taxCents = Math.round(subtotalCents * 0.05);
+  const totalCents = subtotalCents + deliveryFeeCents + taxCents;
+
+  const placeOrder = async (e) => {
+    e.preventDefault();
+    if (!cart.length) return;
+    setPlacing(true);
+    setError('');
+    setSuccess('');
+
+    try {
+      const idempotencyKey = `web-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      const res = await apiFetch('/api/orders', {
+        method: 'POST',
+        headers: { 'Idempotency-Key': idempotencyKey },
+        body: JSON.stringify({
+          restaurantId: cart[0].restaurantId,
+          items: cart.map((c) => ({ menuItemId: c.id, quantity: c.quantity })),
+          deliveryAddress,
+          deliveryLatitude: Number(deliveryLat),
+          deliveryLongitude: Number(deliveryLng),
+          specialInstructions: instructions,
+        }),
+      });
+      setCart([]);
+      setInstructions('');
+      setSuccess(`Order ${res.data.order_number} placed!`);
+      setTrackingOrderId(res.data.id);
+      await loadOrders();
+      setActiveTab('orders');
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setPlacing(false);
+    }
+  };
+
+  useEffect(() => {
+    if (activeTab === 'browse') setSuccess('');
+  }, [activeTab]);
+
+  if (activeTab === 'support') {
+    return <SupportChat orders={orders} />;
+  }
+
+  if (activeTab === 'profile') {
+    return <CustomerProfile />;
+  }
+
+  if (activeTab === 'orders') {
+    return (
+      <div>
+        {trackingOrderId && (
+          <div style={{ marginBottom: '1.25rem' }}>
+            <OrderTracker
+              orderId={trackingOrderId}
+              socket={socket}
+              role="customer"
+              onClose={() => setTrackingOrderId(null)}
+              onOrderUpdated={loadOrders}
+            />
+          </div>
+        )}
+
+        <div className="section-header">
+          <h2 className="section-title">Your Orders</h2>
+          <button type="button" className="btn btn-secondary btn-sm" onClick={loadOrders}>
+            Refresh
+          </button>
+        </div>
+
+        {error && <div className="alert alert-error">{error}</div>}
+        {success && <div className="alert alert-success">{success}</div>}
+
+        {orders.length === 0 ? (
+          <div className="card muted">No orders yet. Browse restaurants to place your first order!</div>
+        ) : (
+          <div className="grid-2">
+            {orders.map((order) => (
+              <div key={order.id} className="card">
+                <div className="section-header" style={{ marginBottom: '0.5rem' }}>
+                  <div>
+                    <strong>{order.order_number}</strong>
+                    <div className="small muted">{order.restaurant_name}</div>
+                  </div>
+                  <div className="chip-row">
+                    <span className={`badge badge-status-${order.status.toLowerCase()}`}>
+                      {order.status.replace(/_/g, ' ')}
+                    </span>
+                    <span className={`badge badge-status-${order.payment_status.toLowerCase()}`}>
+                      {order.payment_status}
+                    </span>
+                  </div>
+                </div>
+                <p className="small muted">
+                  {order.items?.length || 0} item(s) · {formatINR(order.total_cents)}
+                </p>
+                <p className="small muted" style={{ marginBottom: '0.75rem' }}>
+                  {new Date(order.created_at).toLocaleString()}
+                </p>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  onClick={() => setTrackingOrderId(order.id)}
+                >
+                  Track Live / Manage Payment
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div className="customer-layout">
+      <div>
+        {error && <div className="alert alert-error">{error}</div>}
+        {success && <div className="alert alert-success">{success}</div>}
+
+        {!selectedRestaurant ? (
+          <>
+            <div className="section-header">
+              <h2 className="section-title">Restaurants Near You</h2>
+              <div className="chip-row" style={{ alignItems: 'center' }}>
+                <input
+                  className="input"
+                  style={{ maxWidth: 220 }}
+                  placeholder="Search restaurants..."
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                />
+                <select
+                  className="select"
+                  style={{ width: 'auto' }}
+                  value={cuisineFilter}
+                  onChange={(e) => setCuisineFilter(e.target.value)}
+                >
+                  <option value="">All Cuisines</option>
+                  <option value="Indian">Indian</option>
+                  <option value="Italian">Italian</option>
+                  <option value="Chinese">Chinese</option>
+                  <option value="Multi-Cuisine">Multi-Cuisine</option>
+                </select>
+                <label className="small" style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={onlyOpen}
+                    onChange={(e) => setOnlyOpen(e.target.checked)}
+                  />
+                  Open only
+                </label>
+              </div>
+            </div>
+
+            {loading ? (
+              <div className="card spinner">Loading restaurants...</div>
+            ) : restaurants.length === 0 ? (
+              <div className="card muted">
+                No restaurants found. Register a restaurant account or run the dev seed script!
+              </div>
+            ) : (
+              <div className="grid-2">
+                {restaurants.map((r) => (
+                  <div
+                    key={r.id}
+                    className="card card-hover"
+                    onClick={() => openRestaurant(r.id)}
+                  >
+                    <div className="section-header" style={{ marginBottom: '0.4rem' }}>
+                      <h3>{r.name}</h3>
+                      <span className={`badge ${r.is_open ? 'badge-veg' : 'badge-nonveg'}`}>
+                        {r.is_open ? 'Open' : 'Closed'}
+                      </span>
+                    </div>
+                    <p className="small muted" style={{ marginBottom: '0.5rem' }}>
+                      {r.cuisine_type} · ~{r.prep_time_minutes} min · ★ {r.rating}
+                    </p>
+                    <p className="small">{r.description || r.address}</p>
+                    <p className="small muted" style={{ marginTop: '0.5rem' }}>
+                      {r.available_items_count} menu item(s) available
+                    </p>
+                  </div>
+                ))}
+              </div>
+            )}
+          </>
+        ) : (
+          <div className="card">
+            <div className="section-header">
+              <div>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  style={{ marginBottom: '0.5rem' }}
+                  onClick={() => setSelectedRestaurant(null)}
+                >
+                  ← Back to restaurants
+                </button>
+                <h2 className="section-title">{selectedRestaurant.name}</h2>
+                <p className="muted small">
+                  {selectedRestaurant.cuisine_type} · {selectedRestaurant.address}
+                </p>
+              </div>
+              <span className={`badge ${selectedRestaurant.is_open ? 'badge-veg' : 'badge-nonveg'}`}>
+                {selectedRestaurant.is_open ? 'Open' : 'Closed'}
+              </span>
+            </div>
+
+            {selectedRestaurant.menuItems?.length === 0 ? (
+              <p className="muted">This restaurant has not added menu items yet.</p>
+            ) : (
+              selectedRestaurant.menuItems.map((item) => (
+                <div key={item.id} className="menu-item">
+                  <div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                      <strong>{item.name}</strong>
+                      <span className={`badge ${item.is_veg ? 'badge-veg' : 'badge-nonveg'}`}>
+                        {item.is_veg ? 'Veg' : 'Non-Veg'}
+                      </span>
+                    </div>
+                    <div className="small muted">{item.description || item.category}</div>
+                    <div style={{ fontWeight: 700, marginTop: '0.2rem' }}>
+                      {formatINR(item.price_cents)}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    disabled={!item.is_available || !selectedRestaurant.is_open}
+                    onClick={() => addToCart(item)}
+                  >
+                    {item.is_available ? 'Add +' : 'Sold Out'}
+                  </button>
+                </div>
+              ))
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Sticky Cart Sidebar */}
+      <aside className="card" style={{ position: 'sticky', top: '4.75rem' }}>
+        <h3 className="section-title" style={{ marginBottom: '0.75rem' }}>
+          Your Cart ({cart.reduce((s, c) => s + c.quantity, 0)})
+        </h3>
+
+        {cart.length === 0 ? (
+          <p className="muted small">Add dishes from a restaurant menu to start your order.</p>
+        ) : (
+          <form onSubmit={placeOrder}>
+            {cart.map((item) => (
+              <div key={item.id} className="menu-item">
+                <div>
+                  <div className="small" style={{ fontWeight: 600 }}>
+                    {item.name}
+                  </div>
+                  <div className="small muted">{formatINR(item.price_cents * item.quantity)}</div>
+                </div>
+                <div className="qty-controls">
+                  <button type="button" className="qty-btn" onClick={() => updateQty(item.id, -1)}>
+                    −
+                  </button>
+                  <span className="small" style={{ fontWeight: 700 }}>
+                    {item.quantity}
+                  </span>
+                  <button type="button" className="qty-btn" onClick={() => updateQty(item.id, 1)}>
+                    +
+                  </button>
+                </div>
+              </div>
+            ))}
+
+            <div className="divider" />
+            <div className="summary-row">
+              <span>Subtotal</span>
+              <span>{formatINR(subtotalCents)}</span>
+            </div>
+            <div className="summary-row">
+              <span>Delivery fee</span>
+              <span>{formatINR(deliveryFeeCents)}</span>
+            </div>
+            <div className="summary-row">
+              <span>Taxes (5%)</span>
+              <span>{formatINR(taxCents)}</span>
+            </div>
+            <div className="summary-row summary-total">
+              <span>Total</span>
+              <span>{formatINR(totalCents)}</span>
+            </div>
+
+            <div className="divider" />
+            <div className="field">
+              <label>Delivery Address</label>
+              <input
+                className="input"
+                required
+                value={deliveryAddress}
+                onChange={(e) => setDeliveryAddress(e.target.value)}
+              />
+            </div>
+            <div className="form-row">
+              <div className="field">
+                <label>Lat</label>
+                <input
+                  className="input"
+                  type="number"
+                  step="any"
+                  required
+                  value={deliveryLat}
+                  onChange={(e) => setDeliveryLat(e.target.value)}
+                />
+              </div>
+              <div className="field">
+                <label>Lng</label>
+                <input
+                  className="input"
+                  type="number"
+                  step="any"
+                  required
+                  value={deliveryLng}
+                  onChange={(e) => setDeliveryLng(e.target.value)}
+                />
+              </div>
+            </div>
+            <div className="field">
+              <label>Instructions (optional)</label>
+              <input
+                className="input"
+                value={instructions}
+                onChange={(e) => setInstructions(e.target.value)}
+                placeholder="Ring bell twice"
+              />
+            </div>
+
+            <button type="submit" className="btn btn-primary btn-block" disabled={placing}>
+              {placing ? 'Placing order...' : `Place Order · ${formatINR(totalCents)}`}
+            </button>
+          </form>
+        )}
+      </aside>
+    </div>
+  );
+}
