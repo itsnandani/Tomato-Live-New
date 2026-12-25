@@ -1,5 +1,6 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import { apiFetch, formatINR } from '../services/api';
+import { getCuisineImage } from '../services/cuisineMedia';
 import { useAuth } from '../context/AuthContext';
 import OrderTracker from '../components/OrderTracker';
 import SupportChat from '../components/SupportChat';
@@ -180,7 +181,7 @@ export default function CustomerDashboard({ activeTab, setActiveTab, socket }) {
         ) : (
           <div className="grid-2">
             {orders.map((order) => (
-              <div key={order.id} className="card">
+              <div key={order.id} className="card order-card-accent">
                 <div className="section-header" style={{ marginBottom: '0.5rem' }}>
                   <div>
                     <strong>{order.order_number}</strong>
@@ -224,12 +225,29 @@ export default function CustomerDashboard({ activeTab, setActiveTab, socket }) {
 
         {!selectedRestaurant ? (
           <>
-            <div className="section-header">
-              <h2 className="section-title">Restaurants Near You</h2>
+            <div className="hero-strip">
+              <div>
+                <h2 className="hero-title">
+                  Craving something <span className="hero-accent">fresh &amp; hot</span>?
+                </h2>
+                <p className="muted small">
+                  Discover top kitchens around you with live delivery tracking.
+                </p>
+              </div>
+              <div className="hero-stats">
+                <span className="stat-pill">🍽 {restaurants.length} kitchens</span>
+                <span className="stat-pill">⚡ Live GPS tracking</span>
+              </div>
+            </div>
+
+            <div className="filter-bar">
+              <h2 className="section-title" style={{ fontSize: '1.05rem', margin: 0 }}>
+                Restaurants Near You
+              </h2>
               <div className="chip-row" style={{ alignItems: 'center' }}>
                 <input
                   className="input"
-                  style={{ maxWidth: 220 }}
+                  style={{ width: 220 }}
                   placeholder="Search restaurants..."
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
@@ -246,7 +264,7 @@ export default function CustomerDashboard({ activeTab, setActiveTab, socket }) {
                   <option value="Chinese">Chinese</option>
                   <option value="Multi-Cuisine">Multi-Cuisine</option>
                 </select>
-                <label className="small" style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', cursor: 'pointer' }}>
+                <label className="toggle-pill">
                   <input
                     type="checkbox"
                     checked={onlyOpen}
@@ -258,190 +276,231 @@ export default function CustomerDashboard({ activeTab, setActiveTab, socket }) {
             </div>
 
             {loading ? (
-              <div className="card spinner">Loading restaurants...</div>
+              <div className="card spinner">Loading delicious kitchens near you...</div>
             ) : restaurants.length === 0 ? (
-              <div className="card muted">
-                No restaurants found. Register a restaurant account or run the dev seed script!
+              <div className="card cart-empty">
+                <div className="cart-empty-icon">🔍</div>
+                <strong style={{ color: 'var(--text)' }}>No restaurants matched your filters</strong>
+                <p className="muted small" style={{ marginTop: '0.3rem' }}>
+                  Try clearing your search or unchecking Open only.
+                </p>
               </div>
             ) : (
-              <div className="grid-2">
+              <div className="rest-grid">
                 {restaurants.map((r) => (
                   <div
                     key={r.id}
-                    className="card card-hover"
+                    className="card card-hover rest-card"
                     onClick={() => openRestaurant(r.id)}
                   >
-                    <div className="section-header" style={{ marginBottom: '0.4rem' }}>
-                      <h3>{r.name}</h3>
-                      <span className={`badge ${r.is_open ? 'badge-veg' : 'badge-nonveg'}`}>
-                        {r.is_open ? 'Open' : 'Closed'}
-                      </span>
+                    <div className="rest-media">
+                      <img
+                        src={getCuisineImage(r.cuisine_type, r.name)}
+                        alt={`${r.name} — ${r.cuisine_type}`}
+                        loading="lazy"
+                      />
+                      <div className="rest-media-scrim" />
+                      <div className="rest-media-top">
+                        <span className={`badge ${r.is_open ? 'badge-veg' : 'badge-nonveg'}`}>
+                          {r.is_open ? 'Open' : 'Closed'}
+                        </span>
+                        <span className="rating-pill">★ {r.rating}</span>
+                      </div>
+                      <div className="rest-media-bottom">
+                        <span className="eta-chip">⏱ ~{r.prep_time_minutes} min</span>
+                      </div>
                     </div>
-                    <p className="small muted" style={{ marginBottom: '0.5rem' }}>
-                      {r.cuisine_type} · ~{r.prep_time_minutes} min · ★ {r.rating}
-                    </p>
-                    <p className="small">{r.description || r.address}</p>
-                    <p className="small muted" style={{ marginTop: '0.5rem' }}>
-                      {r.available_items_count} menu item(s) available
-                    </p>
+
+                    <div className="rest-body">
+                      <h3 className="rest-title">{r.name}</h3>
+                      <span className="rest-cuisine">{r.cuisine_type}</span>
+                      <p className="rest-desc">{r.description || r.address}</p>
+                      <div className="rest-footer">
+                        <span>{r.available_items_count} menu item(s)</span>
+                        <span className="rest-cta">View menu →</span>
+                      </div>
+                    </div>
                   </div>
                 ))}
               </div>
             )}
           </>
         ) : (
-          <div className="card">
-            <div className="section-header">
-              <div>
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm"
-                  style={{ marginBottom: '0.5rem' }}
-                  onClick={() => setSelectedRestaurant(null)}
-                >
-                  ← Back to restaurants
-                </button>
-                <h2 className="section-title">{selectedRestaurant.name}</h2>
-                <p className="muted small">
-                  {selectedRestaurant.cuisine_type} · {selectedRestaurant.address}
-                </p>
-              </div>
-              <span className={`badge ${selectedRestaurant.is_open ? 'badge-veg' : 'badge-nonveg'}`}>
-                {selectedRestaurant.is_open ? 'Open' : 'Closed'}
-              </span>
-            </div>
-
-            {selectedRestaurant.menuItems?.length === 0 ? (
-              <p className="muted">This restaurant has not added menu items yet.</p>
-            ) : (
-              selectedRestaurant.menuItems.map((item) => (
-                <div key={item.id} className="menu-item">
-                  <div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                      <strong>{item.name}</strong>
-                      <span className={`badge ${item.is_veg ? 'badge-veg' : 'badge-nonveg'}`}>
-                        {item.is_veg ? 'Veg' : 'Non-Veg'}
-                      </span>
-                    </div>
-                    <div className="small muted">{item.description || item.category}</div>
-                    <div style={{ fontWeight: 700, marginTop: '0.2rem' }}>
-                      {formatINR(item.price_cents)}
-                    </div>
-                  </div>
+          <div className="card menu-card">
+            <div className="menu-hero">
+              <img
+                src={getCuisineImage(selectedRestaurant.cuisine_type, selectedRestaurant.name)}
+                alt={selectedRestaurant.name}
+              />
+              <div className="menu-hero-overlay">
+                <div className="section-header" style={{ marginBottom: 0 }}>
                   <button
                     type="button"
-                    className="btn btn-primary btn-sm"
-                    disabled={!item.is_available || !selectedRestaurant.is_open}
-                    onClick={() => addToCart(item)}
+                    className="btn btn-glass btn-sm"
+                    onClick={() => setSelectedRestaurant(null)}
                   >
-                    {item.is_available ? 'Add +' : 'Sold Out'}
+                    ← Back to restaurants
                   </button>
+                  <span className={`badge ${selectedRestaurant.is_open ? 'badge-veg' : 'badge-nonveg'}`}>
+                    {selectedRestaurant.is_open ? 'Open' : 'Closed'}
+                  </span>
                 </div>
-              ))
-            )}
+                <div>
+                  <h2 className="menu-hero-title">{selectedRestaurant.name}</h2>
+                  <p className="small" style={{ color: 'rgba(255,255,255,0.9)' }}>
+                    {selectedRestaurant.cuisine_type} · {selectedRestaurant.address} · ~
+                    {selectedRestaurant.prep_time_minutes} min
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            <div className="menu-body">
+              {selectedRestaurant.menuItems?.length === 0 ? (
+                <div className="cart-empty">
+                  <div className="cart-empty-icon">🍽</div>
+                  <p className="muted">This restaurant has not added menu items yet.</p>
+                </div>
+              ) : (
+                selectedRestaurant.menuItems.map((item) => (
+                  <div key={item.id} className="menu-item">
+                    <div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                        <strong style={{ fontSize: '0.98rem' }}>{item.name}</strong>
+                        <span className={`badge ${item.is_veg ? 'badge-veg' : 'badge-nonveg'}`}>
+                          {item.is_veg ? 'Veg' : 'Non-Veg'}
+                        </span>
+                      </div>
+                      <div className="small muted" style={{ marginTop: '0.15rem' }}>
+                        {item.description || item.category}
+                      </div>
+                      <div className="menu-item-price">{formatINR(item.price_cents)}</div>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      disabled={!item.is_available || !selectedRestaurant.is_open}
+                      onClick={() => addToCart(item)}
+                    >
+                      {item.is_available ? 'Add +' : 'Sold Out'}
+                    </button>
+                  </div>
+                ))
+              )}
+            </div>
           </div>
         )}
       </div>
 
       {/* Sticky Cart Sidebar */}
-      <aside className="card" style={{ position: 'sticky', top: '4.75rem' }}>
-        <h3 className="section-title" style={{ marginBottom: '0.75rem' }}>
-          Your Cart ({cart.reduce((s, c) => s + c.quantity, 0)})
-        </h3>
+      <aside className="card cart-card">
+        <div className="cart-header">
+          <h3 className="section-title" style={{ fontSize: '1.1rem' }}>
+            Your Cart ({cart.reduce((s, c) => s + c.quantity, 0)})
+          </h3>
+          {cart.length > 0 && (
+            <span className="cart-count-pill">{formatINR(totalCents)}</span>
+          )}
+        </div>
 
-        {cart.length === 0 ? (
-          <p className="muted small">Add dishes from a restaurant menu to start your order.</p>
-        ) : (
-          <form onSubmit={placeOrder}>
-            {cart.map((item) => (
-              <div key={item.id} className="menu-item">
-                <div>
-                  <div className="small" style={{ fontWeight: 600 }}>
-                    {item.name}
+        <div className="cart-body">
+          {cart.length === 0 ? (
+            <div className="cart-empty">
+              <div className="cart-empty-icon">🛒</div>
+              <p className="muted small">Add dishes from a restaurant menu to start your order.</p>
+            </div>
+          ) : (
+            <form onSubmit={placeOrder}>
+              {cart.map((item) => (
+                <div key={item.id} className="menu-item" style={{ padding: '0.7rem 0' }}>
+                  <div>
+                    <div className="small" style={{ fontWeight: 700, color: 'var(--text)' }}>
+                      {item.name}
+                    </div>
+                    <div className="small muted">{formatINR(item.price_cents * item.quantity)}</div>
                   </div>
-                  <div className="small muted">{formatINR(item.price_cents * item.quantity)}</div>
+                  <div className="qty-controls">
+                    <button type="button" className="qty-btn" onClick={() => updateQty(item.id, -1)}>
+                      −
+                    </button>
+                    <span className="small" style={{ fontWeight: 800, minWidth: 18, textAlign: 'center' }}>
+                      {item.quantity}
+                    </span>
+                    <button type="button" className="qty-btn" onClick={() => updateQty(item.id, 1)}>
+                      +
+                    </button>
+                  </div>
                 </div>
-                <div className="qty-controls">
-                  <button type="button" className="qty-btn" onClick={() => updateQty(item.id, -1)}>
-                    −
-                  </button>
-                  <span className="small" style={{ fontWeight: 700 }}>
-                    {item.quantity}
-                  </span>
-                  <button type="button" className="qty-btn" onClick={() => updateQty(item.id, 1)}>
-                    +
-                  </button>
+              ))}
+
+              <div className="bill-box">
+                <div className="summary-row">
+                  <span>Subtotal</span>
+                  <span>{formatINR(subtotalCents)}</span>
+                </div>
+                <div className="summary-row">
+                  <span>Delivery fee</span>
+                  <span>{formatINR(deliveryFeeCents)}</span>
+                </div>
+                <div className="summary-row">
+                  <span>Taxes (5%)</span>
+                  <span>{formatINR(taxCents)}</span>
+                </div>
+                <div className="summary-row summary-total">
+                  <span>Total</span>
+                  <span>{formatINR(totalCents)}</span>
                 </div>
               </div>
-            ))}
 
-            <div className="divider" />
-            <div className="summary-row">
-              <span>Subtotal</span>
-              <span>{formatINR(subtotalCents)}</span>
-            </div>
-            <div className="summary-row">
-              <span>Delivery fee</span>
-              <span>{formatINR(deliveryFeeCents)}</span>
-            </div>
-            <div className="summary-row">
-              <span>Taxes (5%)</span>
-              <span>{formatINR(taxCents)}</span>
-            </div>
-            <div className="summary-row summary-total">
-              <span>Total</span>
-              <span>{formatINR(totalCents)}</span>
-            </div>
-
-            <div className="divider" />
-            <div className="field">
-              <label>Delivery Address</label>
-              <input
-                className="input"
-                required
-                value={deliveryAddress}
-                onChange={(e) => setDeliveryAddress(e.target.value)}
-              />
-            </div>
-            <div className="form-row">
               <div className="field">
-                <label>Lat</label>
+                <label>Delivery Address</label>
                 <input
                   className="input"
-                  type="number"
-                  step="any"
                   required
-                  value={deliveryLat}
-                  onChange={(e) => setDeliveryLat(e.target.value)}
+                  value={deliveryAddress}
+                  onChange={(e) => setDeliveryAddress(e.target.value)}
                 />
+              </div>
+              <div className="form-row">
+                <div className="field">
+                  <label>Lat</label>
+                  <input
+                    className="input"
+                    type="number"
+                    step="any"
+                    required
+                    value={deliveryLat}
+                    onChange={(e) => setDeliveryLat(e.target.value)}
+                  />
+                </div>
+                <div className="field">
+                  <label>Lng</label>
+                  <input
+                    className="input"
+                    type="number"
+                    step="any"
+                    required
+                    value={deliveryLng}
+                    onChange={(e) => setDeliveryLng(e.target.value)}
+                  />
+                </div>
               </div>
               <div className="field">
-                <label>Lng</label>
+                <label>Instructions (optional)</label>
                 <input
                   className="input"
-                  type="number"
-                  step="any"
-                  required
-                  value={deliveryLng}
-                  onChange={(e) => setDeliveryLng(e.target.value)}
+                  value={instructions}
+                  onChange={(e) => setInstructions(e.target.value)}
+                  placeholder="Ring bell twice"
                 />
               </div>
-            </div>
-            <div className="field">
-              <label>Instructions (optional)</label>
-              <input
-                className="input"
-                value={instructions}
-                onChange={(e) => setInstructions(e.target.value)}
-                placeholder="Ring bell twice"
-              />
-            </div>
 
-            <button type="submit" className="btn btn-primary btn-block" disabled={placing}>
-              {placing ? 'Placing order...' : `Place Order · ${formatINR(totalCents)}`}
-            </button>
-          </form>
-        )}
+              <button type="submit" className="btn btn-primary btn-block" disabled={placing}>
+                {placing ? 'Placing order...' : `Place Order · ${formatINR(totalCents)}`}
+              </button>
+            </form>
+          )}
+        </div>
       </aside>
     </div>
   );

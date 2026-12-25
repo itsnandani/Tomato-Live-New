@@ -11,6 +11,8 @@ function createRedisInstance(options = {}) {
     maxRetriesPerRequest: options.forBullMQ ? null : 2,
     enableReadyCheck: true,
     lazyConnect: true,
+    connectTimeout: 10000,
+    ...(config.redis.tls ? { tls: {} } : {}),
     retryStrategy(times) {
       if (times > 5 && !options.forBullMQ) {
         return null;

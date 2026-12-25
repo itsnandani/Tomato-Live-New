@@ -64,6 +64,17 @@ Tomato-Live-New/
 
 ---
 
+## Live Deployment Status
+
+> See [DEPLOYMENT.md](DEPLOYMENT.md) for the complete free-tier deployment guide (Neon PostgreSQL + Upstash Redis + Render Free + Vercel Free).
+
+- **GitHub**: https://github.com/itsnandani/Tomato-Live-New
+- **Frontend (Vercel Free)**: *Pending manual Vercel connect & env config*
+- **Backend (Render Free)**: *Pending manual Render connect, Neon URL & Upstash Redis URL*
+- **Swagger UI**: *`<backend-url>/api-docs` once deployed*
+
+---
+
 ## Local Development Setup
 
 ### 1. Prerequisites

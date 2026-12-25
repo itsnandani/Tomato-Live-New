@@ -14,23 +14,47 @@ function requireSecret(name, devFallback) {
   return devFallback;
 }
 
+function parseCorsOrigins(raw) {
+  return String(raw || 'http://localhost:5173')
+    .split(',')
+    .map((o) => o.trim().replace(/\/+$/, ''))
+    .filter(Boolean);
+}
+
+function shouldUsePgSsl(dbUrl) {
+  if (process.env.PG_SSL === 'true') return true;
+  if (process.env.PG_SSL === 'false') return false;
+  return /neon\.tech|sslmode=(require|verify-full|verify-ca)/i.test(dbUrl || '');
+}
+
+const databaseUrl =
+  process.env.DATABASE_URL ||
+  'postgresql://postgres:postgres@localhost:5432/tomato_live_new';
+
 const config = {
   nodeEnv,
   isProduction,
   isTest: nodeEnv === 'test',
   port: Number(process.env.PORT || 5001),
+  publicApiUrl: (
+    process.env.PUBLIC_API_URL ||
+    process.env.RENDER_EXTERNAL_URL ||
+    `http://localhost:${Number(process.env.PORT || 5001)}`
+  ).replace(/\/+$/, ''),
   corsOrigin: process.env.CORS_ORIGIN || 'http://localhost:5173',
+  corsOrigins: parseCorsOrigins(process.env.CORS_ORIGIN || 'http://localhost:5173'),
 
   db: {
-    url:
-      process.env.DATABASE_URL ||
-      'postgresql://postgres:postgres@localhost:5432/tomato_live_new',
+    url: databaseUrl,
     poolMax: Number(process.env.PG_POOL_MAX || 20),
+    connectTimeoutMs: Number(process.env.PG_CONNECT_TIMEOUT_MS || 15000),
+    ssl: shouldUsePgSsl(databaseUrl),
   },
 
   redis: {
     url: process.env.REDIS_URL || 'redis://localhost:6379',
     enabled: process.env.REDIS_ENABLED !== 'false',
+    tls: (process.env.REDIS_URL || '').startsWith('rediss://') || process.env.REDIS_TLS === 'true',
   },
 
   jwt: {
@@ -50,6 +74,7 @@ const config = {
     averageSpeedKmh: Number(process.env.AVERAGE_DELIVERY_SPEED_KMH || 25),
     deliveryFeeCents: Number(process.env.DELIVERY_FEE_CENTS || 4000),
     taxRateBps: Number(process.env.TAX_RATE_BPS || 500),
+    sweepIntervalMs: Number(process.env.DISPATCH_SWEEP_INTERVAL_MS || 15000),
   },
 
   payment: {
@@ -59,8 +84,9 @@ const config = {
       'PAYMENT_WEBHOOK_SECRET',
       'tomato_live_new_dev_webhook_secret_change_in_production'
     ),
-    allowMockSimulation:
-      !isProduction && process.env.ALLOW_MOCK_PAYMENT_SIMULATION !== 'false',
+    allowMockSimulation: isProduction
+      ? process.env.ALLOW_MOCK_PAYMENT_SIMULATION === 'true'
+      : process.env.ALLOW_MOCK_PAYMENT_SIMULATION !== 'false',
   },
 
   ai: {

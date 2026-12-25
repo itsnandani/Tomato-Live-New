@@ -37,7 +37,13 @@ async function canAccessOrder(orderId, user) {
 function initSocketServer(httpServer) {
   ioInstance = new Server(httpServer, {
     cors: {
-      origin: config.corsOrigin.split(',').map((s) => s.trim()),
+      origin(origin, callback) {
+        const normalized = origin ? origin.replace(/\/+$/, '') : '';
+        if (!origin || config.corsOrigins.includes('*') || config.corsOrigins.includes(normalized)) {
+          return callback(null, true);
+        }
+        return callback(null, false);
+      },
       credentials: true,
     },
     transports: ['websocket', 'polling'],

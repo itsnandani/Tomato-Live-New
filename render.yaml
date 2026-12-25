@@ -1,0 +1,41 @@
+services:
+  - type: web
+    name: tomato-live-backend
+    runtime: node
+    plan: free
+    rootDir: backend
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: REDIS_ENABLED
+        value: "true"
+      - key: PG_SSL
+        value: "true"
+      - key: PG_CONNECT_TIMEOUT_MS
+        value: "20000"
+      - key: PG_POOL_MAX
+        value: "10"
+      - key: DISPATCH_SWEEP_INTERVAL_MS
+        value: "60000"
+      - key: PAYMENT_PROVIDER
+        value: mock
+      - key: PAYMENT_CURRENCY
+        value: INR
+      - key: ALLOW_MOCK_PAYMENT_SIMULATION
+        value: "true"
+      - key: DATABASE_URL
+        sync: false
+      - key: REDIS_URL
+        sync: false
+      - key: CORS_ORIGIN
+        sync: false
+      - key: JWT_SECRET
+        generateValue: true
+      - key: PAYMENT_WEBHOOK_SECRET
+        generateValue: true
+      - key: AI_PROVIDER_API_KEY
+        sync: false

@@ -22,6 +22,9 @@ const supportRoutes = require('./routes/support.routes');
 
 const app = express();
 
+// Trust first reverse proxy (Render / Railway / Vercel) for accurate client IP & rate limiting
+app.set('trust proxy', 1);
+
 // Security headers (allow Swagger UI inline assets)
 app.use(
   helmet({
@@ -30,11 +33,12 @@ app.use(
 );
 
 // CORS
-const allowedOrigins = config.corsOrigin.split(',').map((o) => o.trim());
+const allowedOrigins = config.corsOrigins;
 app.use(
   cors({
     origin(origin, callback) {
-      if (!origin || allowedOrigins.includes('*') || allowedOrigins.includes(origin)) {
+      const normalized = origin ? origin.replace(/\/+$/, '') : '';
+      if (!origin || allowedOrigins.includes('*') || allowedOrigins.includes(normalized)) {
         return callback(null, true);
       }
       return callback(null, false);

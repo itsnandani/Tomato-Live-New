@@ -10,7 +10,8 @@ function getPool() {
       connectionString: config.db.url,
       max: config.db.poolMax,
       idleTimeoutMillis: 30000,
-      connectionTimeoutMillis: 5000,
+      connectionTimeoutMillis: config.db.connectTimeoutMs,
+      ...(config.db.ssl ? { ssl: { rejectUnauthorized: true } } : {}),
     });
 
     pool.on('error', (err) => {

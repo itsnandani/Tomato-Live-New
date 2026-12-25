@@ -1,3 +1,5 @@
+const config = require('./env');
+
 const swaggerSpec = {
   openapi: '3.0.3',
   info: {
@@ -7,7 +9,12 @@ const swaggerSpec = {
       'Fresh, independent backend API for Tomato Live — real-time food delivery, idempotent ordering, ' +
       'Haversine dispatch engine with 30s offers, Socket.IO live tracking, HMAC-verified payment webhooks, and grounded AI support.',
   },
-  servers: [{ url: 'http://localhost:5001', description: 'Local Development Server' }],
+  servers: [
+    {
+      url: config.publicApiUrl,
+      description: config.isProduction ? 'Production Server' : 'Local Development Server',
+    },
+  ],
   components: {
     securitySchemes: {
       bearerAuth: {

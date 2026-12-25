@@ -1,4 +1,5 @@
 const { Queue } = require('bullmq');
+const config = require('../config/env');
 const { getBullConnection, isRedisAvailable } = require('../config/redis');
 const logger = require('../utils/logger');
 
@@ -97,15 +98,17 @@ async function scheduleMaintenanceJobs() {
   const queue = getDispatchQueue();
   if (!queue) return;
 
+  const everyMs = Math.max(15000, config.dispatch.sweepIntervalMs || 15000);
+
   if (typeof queue.upsertJobScheduler === 'function') {
     await queue.upsertJobScheduler(
       'repeat-offline-rider-sweep',
-      { every: 15000 },
+      { every: everyMs },
       { name: 'offline-rider-sweep', data: {} }
     );
     await queue.upsertJobScheduler(
       'repeat-expired-offer-sweep',
-      { every: 15000 },
+      { every: everyMs },
       { name: 'expired-offer-sweep', data: {} }
     );
     return;
@@ -115,7 +118,7 @@ async function scheduleMaintenanceJobs() {
     'offline-rider-sweep',
     {},
     {
-      repeat: { every: 15000 },
+      repeat: { every: everyMs },
       jobId: 'repeat-offline-rider-sweep',
     }
   );
@@ -124,7 +127,7 @@ async function scheduleMaintenanceJobs() {
     'expired-offer-sweep',
     {},
     {
-      repeat: { every: 15000 },
+      repeat: { every: everyMs },
       jobId: 'repeat-expired-offer-sweep',
     }
   );
