@@ -49,6 +49,7 @@ const swaggerSpec = {
     { name: 'Dispatch', description: 'Nearest-rider matching, 30s offers, accept/reject, timeout reassignment' },
     { name: 'Payments', description: 'Provider-independent payments and HMAC-verified idempotent webhooks' },
     { name: 'Support', description: 'AI customer support grounded in real order records' },
+    { name: 'Eval', description: 'Feature-flagged evaluation actor provisioning (disabled unless ENABLE_EVAL_ACTORS=true)' },
   ],
   paths: {
     '/health': {
@@ -548,6 +549,113 @@ const swaggerSpec = {
             },
           },
           400: { description: 'Validation error' },
+        },
+      },
+    },
+    '/api/eval/actors': {
+      post: {
+        tags: ['Eval'],
+        summary: 'Provision database-backed eval riders, restaurants, and customers (requires ENABLE_EVAL_ACTORS=true)',
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                required: ['near'],
+                properties: {
+                  riders: { type: 'integer', minimum: 0, maximum: 50, default: 0 },
+                  restaurants: { type: 'integer', minimum: 0, maximum: 50, default: 0 },
+                  customers: { type: 'integer', minimum: 0, maximum: 50, default: 0 },
+                  near: {
+                    type: 'object',
+                    required: ['lat', 'lng'],
+                    properties: {
+                      lat: { type: 'number', minimum: -90, maximum: 90 },
+                      lng: { type: 'number', minimum: -180, maximum: 180 },
+                    },
+                  },
+                  rider_capacity: { type: 'integer', minimum: 1, maximum: 5, default: 2 },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          201: {
+            description: 'Actors provisioned atomically',
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  required: ['riders', 'restaurants', 'customers'],
+                  properties: {
+                    riders: {
+                      type: 'array',
+                      items: {
+                        type: 'object',
+                        required: ['id', 'token', 'capacity'],
+                        properties: {
+                          id: { type: 'string', format: 'uuid' },
+                          token: { type: 'string' },
+                          capacity: { type: 'integer' },
+                        },
+                      },
+                    },
+                    restaurants: {
+                      type: 'array',
+                      items: {
+                        type: 'object',
+                        required: ['id', 'token'],
+                        properties: {
+                          id: { type: 'string', format: 'uuid' },
+                          token: { type: 'string' },
+                        },
+                      },
+                    },
+                    customers: {
+                      type: 'array',
+                      items: {
+                        type: 'object',
+                        required: ['id', 'token'],
+                        properties: {
+                          id: { type: 'string', format: 'uuid' },
+                          token: { type: 'string' },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+          400: { description: 'Validation error' },
+          404: { description: 'Endpoint disabled (ENABLE_EVAL_ACTORS is not true)' },
+          429: {
+            description: 'Rate limit exceeded (20 requests per 15 minutes per IP)',
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  required: ['success', 'error'],
+                  properties: {
+                    success: { type: 'boolean', example: false },
+                    error: {
+                      type: 'object',
+                      required: ['code', 'message'],
+                      properties: {
+                        code: { type: 'string', example: 'RATE_LIMITED' },
+                        message: {
+                          type: 'string',
+                          example: 'Too many eval actor provisioning requests, please try again later.',
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
         },
       },
     },

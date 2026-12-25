@@ -172,6 +172,10 @@ const config = {
     model: process.env.AI_MODEL || 'gpt-4o-mini',
     timeoutMs: Number(process.env.AI_REQUEST_TIMEOUT_MS || 8000),
   },
+
+  eval: {
+    enabled: process.env.ENABLE_EVAL_ACTORS === 'true',
+  },
 };
 
 module.exports = config;
