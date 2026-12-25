@@ -14,12 +14,17 @@ function getDispatchQueue() {
     if (!connection) return null;
     dispatchQueue = new Queue(QUEUE_NAME, {
       connection,
+      // Skip BullMQ's startup INFO command (blocked by Upstash / restricted-ACL Redis)
+      skipVersionCheck: true,
       defaultJobOptions: {
         attempts: 3,
         backoff: { type: 'exponential', delay: 1000 },
         removeOnComplete: 100,
         removeOnFail: 200,
       },
+    });
+    dispatchQueue.on('error', (err) => {
+      logger.warn('BullMQ dispatch queue error', { error: err.message });
     });
   }
   return dispatchQueue;

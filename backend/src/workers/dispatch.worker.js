@@ -59,8 +59,17 @@ function startDispatchWorker() {
           return null;
       }
     },
-    { connection, concurrency: 5 }
+    {
+      connection,
+      concurrency: 5,
+      // Skip BullMQ's startup INFO command (blocked by Upstash / restricted-ACL Redis)
+      skipVersionCheck: true,
+    }
   );
+
+  worker.on('error', (err) => {
+    logger.warn('BullMQ dispatch worker error', { error: err.message });
+  });
 
   worker.on('completed', (job) => {
     if (!['offline-rider-sweep', 'expired-offer-sweep'].includes(job?.name)) {

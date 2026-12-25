@@ -9,7 +9,8 @@ let redisAvailable = false;
 function createRedisInstance(options = {}) {
   return new IORedis(config.redis.url, {
     maxRetriesPerRequest: options.forBullMQ ? null : 2,
-    enableReadyCheck: true,
+    // Disabled for Upstash / restricted-ACL Redis users that disallow the INFO command
+    enableReadyCheck: false,
     lazyConnect: true,
     connectTimeout: 10000,
     ...(config.redis.tls ? { tls: {} } : {}),

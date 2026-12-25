@@ -27,9 +27,82 @@ function shouldUsePgSsl(dbUrl) {
   return /neon\.tech|sslmode=(require|verify-full|verify-ca)/i.test(dbUrl || '');
 }
 
+function sanitizeEnvUrl(raw) {
+  if (!raw) return '';
+  let value = String(raw).trim();
+  // Strip accidental surrounding single/double quotes from dashboard copy-paste
+  if (
+    (value.startsWith("'") && value.endsWith("'")) ||
+    (value.startsWith('"') && value.endsWith('"'))
+  ) {
+    value = value.slice(1, -1).trim();
+  }
+  return value;
+}
+
+function diagnoseDatabaseUrl(dbUrl) {
+  if (!dbUrl) return 'DATABASE_URL is empty';
+  if (/^psql\s+/i.test(dbUrl)) {
+    return "DATABASE_URL starts with 'psql '. Paste ONLY the postgresql://... URI (remove psql and quotes).";
+  }
+  if (/^DATABASE_URL=/i.test(dbUrl)) {
+    return "DATABASE_URL includes a 'DATABASE_URL=' prefix. Paste ONLY the value starting with postgresql://.";
+  }
+  try {
+    const parsed = new URL(dbUrl);
+    if (!['postgres:', 'postgresql:'].includes(parsed.protocol)) {
+      return `DATABASE_URL must start with postgresql:// or postgres:// (got ${parsed.protocol})`;
+    }
+    if (!parsed.hostname || parsed.hostname === 'base') {
+      return `DATABASE_URL resolved to invalid hostname '${parsed.hostname || '(empty)'}'. Check the copied Neon URI.`;
+    }
+    return null;
+  } catch {
+    return 'DATABASE_URL is not a valid postgresql:// URI (check for stray quotes, spaces, or unencoded special characters in password).';
+  }
+}
+
+function diagnoseRedisUrl(redisUrl) {
+  if (!redisUrl) return 'REDIS_URL is empty';
+  if (/^redis-cli\s+/i.test(redisUrl)) {
+    return "REDIS_URL starts with 'redis-cli '. Paste ONLY the rediss://... URI from Upstash.";
+  }
+  if (/^REDIS_URL=/i.test(redisUrl)) {
+    return "REDIS_URL includes a 'REDIS_URL=' prefix. Paste ONLY the value starting with rediss:// or redis://.";
+  }
+  try {
+    const parsed = new URL(redisUrl);
+    if (!['redis:', 'rediss:'].includes(parsed.protocol)) {
+      return `REDIS_URL must start with rediss:// or redis:// (got ${parsed.protocol})`;
+    }
+    if (!parsed.hostname || parsed.hostname === 'base') {
+      return `REDIS_URL resolved to invalid hostname '${parsed.hostname || '(empty)'}'.`;
+    }
+    return null;
+  } catch {
+    return 'REDIS_URL is not a valid redis:// or rediss:// URI.';
+  }
+}
+
+function safeHost(urlStr) {
+  try {
+    const parsed = new URL(urlStr);
+    return `${parsed.protocol}//${parsed.hostname}${parsed.port ? `:${parsed.port}` : ''}`;
+  } catch {
+    return '(invalid-url)';
+  }
+}
+
+const rawDatabaseUrl = sanitizeEnvUrl(process.env.DATABASE_URL);
 const databaseUrl =
-  process.env.DATABASE_URL ||
+  rawDatabaseUrl ||
   'postgresql://postgres:postgres@localhost:5432/tomato_live_new';
+
+const rawRedisUrl = sanitizeEnvUrl(process.env.REDIS_URL);
+const redisUrl = rawRedisUrl || 'redis://localhost:6379';
+
+const databaseUrlIssue = rawDatabaseUrl ? diagnoseDatabaseUrl(rawDatabaseUrl) : null;
+const redisUrlIssue = rawRedisUrl ? diagnoseRedisUrl(rawRedisUrl) : null;
 
 const config = {
   nodeEnv,
@@ -46,15 +119,19 @@ const config = {
 
   db: {
     url: databaseUrl,
+    safeTarget: safeHost(databaseUrl),
+    configIssue: databaseUrlIssue,
     poolMax: Number(process.env.PG_POOL_MAX || 20),
     connectTimeoutMs: Number(process.env.PG_CONNECT_TIMEOUT_MS || 15000),
     ssl: shouldUsePgSsl(databaseUrl),
   },
 
   redis: {
-    url: process.env.REDIS_URL || 'redis://localhost:6379',
+    url: redisUrl,
+    safeTarget: safeHost(redisUrl),
+    configIssue: redisUrlIssue,
     enabled: process.env.REDIS_ENABLED !== 'false',
-    tls: (process.env.REDIS_URL || '').startsWith('rediss://') || process.env.REDIS_TLS === 'true',
+    tls: redisUrl.startsWith('rediss://') || process.env.REDIS_TLS === 'true',
   },
 
   jwt: {
