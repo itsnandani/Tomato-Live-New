@@ -53,7 +53,7 @@ const getHistory = asyncHandler(async (req, res) => {
   res.json({ success: true, data: history });
 });
 
-const updateStatus = asyncHandler(async (req, res) => {
+async function applyOrderStatusUpdate(req) {
   const order = await orderService.updateOrderStatus(
     req.params.id,
     req.body.status,
@@ -85,9 +85,27 @@ const updateStatus = asyncHandler(async (req, res) => {
     }
   }
 
+  return { order, dispatchResult };
+}
+
+const updateStatus = asyncHandler(async (req, res) => {
+  const { order, dispatchResult } = await applyOrderStatusUpdate(req);
   res.json({
     success: true,
     data: order,
+    ...(dispatchResult ? { dispatch: dispatchResult } : {}),
+  });
+});
+
+const updateStatusContract = asyncHandler(async (req, res) => {
+  const { order, dispatchResult } = await applyOrderStatusUpdate(req);
+  res.json({
+    id: order.id,
+    status: order.status,
+    order_number: order.order_number,
+    rider_id: order.rider_id || null,
+    updated_at: order.updated_at,
+    order,
     ...(dispatchResult ? { dispatch: dispatchResult } : {}),
   });
 });
@@ -98,4 +116,5 @@ module.exports = {
   getById,
   getHistory,
   updateStatus,
+  updateStatusContract,
 };

@@ -260,6 +260,34 @@ const swaggerSpec = {
         parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string', format: 'uuid' } }],
         responses: { 200: { description: 'Order status updated' } },
       },
+      post: {
+        tags: ['Orders'],
+        summary: 'Transition order status according to role state machine (contract response)',
+        security: [{ bearerAuth: [] }],
+        parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string', format: 'uuid' } }],
+        responses: {
+          200: {
+            description: 'Order status updated',
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  required: ['id', 'status'],
+                  properties: {
+                    id: { type: 'string', format: 'uuid' },
+                    status: { type: 'string' },
+                    order_number: { type: 'string' },
+                    rider_id: { type: 'string', format: 'uuid', nullable: true },
+                    updated_at: { type: 'string', format: 'date-time' },
+                    order: { type: 'object' },
+                    dispatch: { type: 'object' },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
     },
     '/api/orders/{id}/history': {
       get: {
@@ -276,6 +304,110 @@ const swaggerSpec = {
         summary: 'Update rider live GPS coordinates (rider role)',
         security: [{ bearerAuth: [] }],
         responses: { 200: { description: 'Location updated and broadcast' } },
+      },
+    },
+    '/api/riders/{id}/location': {
+      post: {
+        tags: ['Riders'],
+        summary: 'Update GPS coordinates for the specified rider (ownership enforced)',
+        security: [{ bearerAuth: [] }],
+        parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string', format: 'uuid' } }],
+        responses: {
+          200: {
+            description: 'Location updated and broadcast',
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  required: ['ok', 'rider_id', 'latitude', 'longitude', 'status'],
+                  properties: {
+                    ok: { type: 'boolean', example: true },
+                    rider_id: { type: 'string', format: 'uuid' },
+                    latitude: { type: 'number' },
+                    longitude: { type: 'number' },
+                    status: { type: 'string', enum: ['online', 'offline'] },
+                    is_online: { type: 'boolean' },
+                    is_available: { type: 'boolean' },
+                    last_location_at: { type: 'string', format: 'date-time' },
+                    active_order_ids: { type: 'array', items: { type: 'string', format: 'uuid' } },
+                  },
+                },
+              },
+            },
+          },
+          403: { description: 'Rider ownership denied' },
+        },
+      },
+    },
+    '/api/riders/{id}/offers': {
+      get: {
+        tags: ['Riders', 'Dispatch'],
+        summary: 'List pending 30s dispatch offers for the specified rider (ownership enforced)',
+        security: [{ bearerAuth: [] }],
+        parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string', format: 'uuid' } }],
+        responses: {
+          200: {
+            description: 'Pending offers',
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  required: ['offers'],
+                  properties: {
+                    offers: {
+                      type: 'array',
+                      items: {
+                        type: 'object',
+                        required: ['offer_id', 'order_id'],
+                        properties: {
+                          offer_id: { type: 'string', format: 'uuid' },
+                          order_id: { type: 'string', format: 'uuid' },
+                          expires_at: { type: 'string', format: 'date-time' },
+                          distance_km: { type: 'number' },
+                          status: { type: 'string' },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+          403: { description: 'Rider ownership denied' },
+        },
+      },
+    },
+    '/api/riders/{id}/offers/{offerId}/accept': {
+      post: {
+        tags: ['Riders', 'Dispatch'],
+        summary: 'Accept a dispatch offer transactionally for the specified rider (ownership enforced)',
+        security: [{ bearerAuth: [] }],
+        parameters: [
+          { name: 'id', in: 'path', required: true, schema: { type: 'string', format: 'uuid' } },
+          { name: 'offerId', in: 'path', required: true, schema: { type: 'string', format: 'uuid' } },
+        ],
+        responses: {
+          200: {
+            description: 'Offer accepted and order assigned',
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  required: ['offer_id', 'order_id', 'rider_id', 'status'],
+                  properties: {
+                    offer_id: { type: 'string', format: 'uuid' },
+                    order_id: { type: 'string', format: 'uuid' },
+                    rider_id: { type: 'string', format: 'uuid' },
+                    status: { type: 'string', example: 'ASSIGNED' },
+                    order: { type: 'object' },
+                  },
+                },
+              },
+            },
+          },
+          403: { description: 'Rider ownership denied' },
+          409: { description: 'Offer not pending or expired' },
+        },
       },
     },
     '/api/riders/availability': {
@@ -371,6 +503,52 @@ const swaggerSpec = {
         summary: 'Ask AI customer support grounded in real order DB data',
         security: [{ bearerAuth: [] }],
         responses: { 200: { description: 'Support answer and delay classification' } },
+      },
+    },
+    '/api/support/ask': {
+      post: {
+        tags: ['Support'],
+        summary: 'Ask AI customer support grounded in real order DB data (accepts question or message)',
+        security: [{ bearerAuth: [] }],
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                properties: {
+                  question: { type: 'string' },
+                  message: { type: 'string' },
+                  orderId: { type: 'string', format: 'uuid' },
+                  orderNumber: { type: 'string' },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          200: {
+            description: 'Support answer and delay classification',
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  required: ['answer', 'reply'],
+                  properties: {
+                    answer: { type: 'string' },
+                    reply: { type: 'string' },
+                    intent: { type: 'string' },
+                    delay_classification: { type: 'object' },
+                    order_context: { type: 'object', nullable: true },
+                    source: { type: 'string' },
+                    disclaimer: { type: 'string' },
+                  },
+                },
+              },
+            },
+          },
+          400: { description: 'Validation error' },
+        },
       },
     },
   },

@@ -7,15 +7,35 @@ const getProfile = asyncHandler(async (req, res) => {
   res.json({ success: true, data: profile });
 });
 
-const updateLocation = asyncHandler(async (req, res) => {
+async function applyRiderLocationUpdate(req) {
   const result = await riderService.updateRiderLocation(req.user.riderId, req.body);
   socketManager.broadcastRiderLocation(req.user.riderId, result.rider, result.activeOrders);
+  return result;
+}
+
+const updateLocation = asyncHandler(async (req, res) => {
+  const result = await applyRiderLocationUpdate(req);
   res.json({
     success: true,
     data: {
       rider: result.rider,
       activeOrderIds: result.activeOrders.map((o) => o.id),
     },
+  });
+});
+
+const updateLocationContract = asyncHandler(async (req, res) => {
+  const result = await applyRiderLocationUpdate(req);
+  res.json({
+    ok: true,
+    rider_id: result.rider.id,
+    latitude: Number(result.rider.current_latitude),
+    longitude: Number(result.rider.current_longitude),
+    status: result.rider.is_online ? 'online' : 'offline',
+    is_online: Boolean(result.rider.is_online),
+    is_available: Boolean(result.rider.is_available),
+    last_location_at: result.rider.last_location_at,
+    active_order_ids: result.activeOrders.map((o) => o.id),
   });
 });
 
@@ -36,6 +56,7 @@ const getHistory = asyncHandler(async (req, res) => {
 module.exports = {
   getProfile,
   updateLocation,
+  updateLocationContract,
   updateAvailability,
   getHistory,
 };

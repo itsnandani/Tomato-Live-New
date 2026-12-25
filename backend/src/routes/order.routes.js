@@ -17,5 +17,6 @@ router.get('/', validate(listOrdersQuerySchema, 'query'), controller.list);
 router.get('/:id', controller.getById);
 router.get('/:id/history', controller.getHistory);
 router.patch('/:id/status', validate(updateOrderStatusSchema), controller.updateStatus);
+router.post('/:id/status', validate(updateOrderStatusSchema), controller.updateStatusContract);
 
 module.exports = router;

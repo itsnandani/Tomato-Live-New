@@ -17,8 +17,19 @@ const respondOfferSchema = z.object({
   action: z.enum(['accept', 'reject']).optional(),
 });
 
+const riderIdParamSchema = z.object({
+  id: z.string().uuid('Valid rider id UUID is required'),
+});
+
+const riderOfferParamsSchema = z.object({
+  id: z.string().uuid('Valid rider id UUID is required'),
+  offerId: z.string().uuid('Valid offerId UUID is required'),
+});
+
 module.exports = {
   updateLocationSchema,
   updateAvailabilitySchema,
   respondOfferSchema,
+  riderIdParamSchema,
+  riderOfferParamsSchema,
 };

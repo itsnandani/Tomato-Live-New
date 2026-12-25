@@ -94,9 +94,12 @@ app.get('/health', async (_req, res) => {
   });
 });
 
-// Swagger / OpenAPI Documentation
+// Swagger / OpenAPI Documentation (/docs and preserved /api-docs alias)
+const swaggerHandler = swaggerUi.setup(swaggerSpec, { customSiteTitle: 'Tomato Live API Docs' });
 app.get('/api-docs.json', (_req, res) => res.json(swaggerSpec));
-app.use('/api-docs', swaggerUi.serve, swaggerUi.setup(swaggerSpec, { customSiteTitle: 'Tomato Live API Docs' }));
+app.get('/docs.json', (_req, res) => res.json(swaggerSpec));
+app.use('/api-docs', swaggerUi.serve, swaggerHandler);
+app.use('/docs', swaggerUi.serve, swaggerHandler);
 
 // API Routes
 app.use('/api/auth', authRoutes);
