@@ -479,15 +479,131 @@ const swaggerSpec = {
       post: {
         tags: ['Payments'],
         summary: 'Receive HMAC-SHA256 signed idempotent payment webhook',
+        description:
+          'Verifies raw-body HMAC-SHA256 signatures using `PAYMENT_WEBHOOK_SECRET`. ' +
+          'Strict evaluator mode (`X-Signature`) requires `t=<unix_timestamp>,v1=<hex_hmac_sha256>` (single `v1`, no extra keys) ' +
+          'computed over `<timestamp>.<raw_request_body>` within ±300 seconds. ' +
+          'Also supports `x-webhook-signature`, `x-razorpay-signature` (raw hex, `sha256=<hex>`, or timestamped ±300s), ' +
+          'and `stripe-signature` (timestamped ±300s, allowing `v0` and multiple rotated `v1` signatures). ' +
+          '`data.amount` uses INR major units (up to 2 decimal places, converted exactly to paise); ' +
+          '`amountCents` and `amount_cents` use integer minor units (paise/cents). ' +
+          'All supplied amount fields must match `payments.amount_cents` after explicit conversion. ' +
+          'For `payment.succeeded`, at least one of `amount`, `amountCents`, or `amount_cents` is required. ' +
+          'Webhook provider (`mock`, `stripe`, `razorpay`, `custom`) must match the stored `payments.provider`. ' +
+          'Also available at `POST /api/payments/webhook/{provider}`.',
         parameters: [
+          {
+            name: 'X-Signature',
+            in: 'header',
+            required: false,
+            description: 'Strict evaluator signature header: `t=<unix_timestamp>,v1=<hex_hmac_sha256>` (±300s freshness window)',
+            schema: { type: 'string', example: 't=1700000000,v1=0123456789abcdef...' },
+          },
           {
             name: 'x-webhook-signature',
             in: 'header',
-            required: true,
+            required: false,
+            description: 'Legacy provider signature header (raw hex, `sha256=<hex>`, or `t=<ts>,v1=<hex>` ±300s)',
             schema: { type: 'string' },
           },
+          {
+            name: 'x-razorpay-signature',
+            in: 'header',
+            required: false,
+            description: 'Razorpay-compatible signature header (raw hex or `sha256=<hex>`)',
+            schema: { type: 'string' },
+          },
+          {
+            name: 'stripe-signature',
+            in: 'header',
+            required: false,
+            description: 'Stripe-compatible signature header (`t=<unix_timestamp>,v1=<hex>[,v1=<hex>][,v0=<hex>]`, ±300s)',
+            schema: { type: 'string' },
+          },
+          {
+            name: 'X-Payment-Provider',
+            in: 'header',
+            required: false,
+            description: 'Optional provider override (`mock`, `stripe`, `razorpay`, `custom`); must match `payments.provider` and route param if both supplied',
+            schema: { type: 'string', enum: ['mock', 'stripe', 'razorpay', 'custom'] },
+          },
         ],
-        responses: { 200: { description: 'Webhook processed or idempotently acknowledged' }, 401: { description: 'Invalid signature' } },
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                required: ['id', 'type', 'data'],
+                properties: {
+                  id: { type: 'string', maxLength: 128, example: 'evt_unique_001' },
+                  eventId: { type: 'string', maxLength: 128, description: 'Legacy alias for id' },
+                  type: {
+                    type: 'string',
+                    maxLength: 80,
+                    enum: ['payment.authorized', 'payment.captured', 'payment.succeeded', 'payment.failed', 'payment.refunded'],
+                    example: 'payment.succeeded',
+                  },
+                  eventType: { type: 'string', maxLength: 80, description: 'Legacy alias for type' },
+                  data: {
+                    type: 'object',
+                    properties: {
+                      order_id: { type: 'string', format: 'uuid' },
+                      orderId: { type: 'string', format: 'uuid', description: 'Legacy alias for order_id' },
+                      providerPaymentId: { type: 'string' },
+                      amount: {
+                        type: 'number',
+                        minimum: 0,
+                        description: 'Major currency units (INR, up to 2 decimal places). Converted exactly to paise and compared against payments.amount_cents. For payment.succeeded, at least one of amount, amountCents, or amount_cents is required.',
+                        example: 250.0,
+                      },
+                      amountCents: { type: 'integer', minimum: 0, description: 'Integer minor units (paise/cents); must agree with amount/amount_cents after explicit conversion if multiple are supplied.' },
+                      amount_cents: { type: 'integer', minimum: 0, description: 'Snake-case alias for amountCents (integer minor units); must agree with amount/amountCents after explicit conversion if multiple are supplied.' },
+                      currency: { type: 'string', description: 'Optional; validated case-insensitively against payments.currency when supplied.', example: 'INR' },
+                      metadata: { type: 'object', description: 'Card/PAN/CVV/expiry fields are automatically stripped.' },
+                    },
+                  },
+                },
+              },
+              example: {
+                id: 'unique-event-id',
+                type: 'payment.succeeded',
+                data: {
+                  order_id: '00000000-0000-0000-0000-000000000000',
+                  amount: 250.0,
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          200: { description: 'Webhook processed, ignored (unhandled event type or disallowed state transition), or idempotently acknowledged (duplicate: true)' },
+          400: { description: 'Missing raw body, invalid payload, unsupported provider, provider mismatch, order mismatch, currency mismatch, or amount missing/mismatch' },
+          401: { description: 'Missing, malformed, expired/future (±300s), or invalid webhook signature' },
+          404: { description: 'Referenced payment record not found (audit logged under failed: namespace; retry succeeds once payment is initiated)' },
+          409: { description: 'Duplicate event_id received with a different payload hash (WEBHOOK_EVENT_CONFLICT)' },
+        },
+      },
+    },
+    '/api/payments/webhook/{provider}': {
+      post: {
+        tags: ['Payments'],
+        summary: 'Receive provider-scoped HMAC-SHA256 signed idempotent payment webhook',
+        description: 'Identical verification, amount checks (`data.amount` major units; `amountCents`/`amount_cents` minor units), and idempotency rules as `POST /api/payments/webhook`. `provider` must be in the allowlist and match `payments.provider`.',
+        parameters: [
+          {
+            name: 'provider',
+            in: 'path',
+            required: true,
+            schema: { type: 'string', enum: ['mock', 'stripe', 'razorpay', 'custom'] },
+          },
+        ],
+        responses: {
+          200: { description: 'Webhook processed, ignored, or idempotently acknowledged' },
+          400: { description: 'Unsupported provider, provider mismatch, invalid payload, or amount/currency mismatch' },
+          401: { description: 'Invalid, malformed, missing, or out-of-window webhook signature' },
+          404: { description: 'Referenced payment record not found' },
+        },
       },
     },
     '/api/payments/orders/{orderId}/simulate': {

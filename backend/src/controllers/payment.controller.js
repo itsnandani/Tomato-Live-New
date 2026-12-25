@@ -1,6 +1,8 @@
+const config = require('../config/env');
 const paymentService = require('../services/payment.service');
 const socketManager = require('../sockets/socketManager');
 const asyncHandler = require('../middleware/asyncHandler');
+const { badRequest } = require('../utils/errors');
 
 const initiate = asyncHandler(async (req, res) => {
   const payment = await paymentService.initiatePayment(
@@ -17,17 +19,63 @@ const getByOrder = asyncHandler(async (req, res) => {
 });
 
 const webhook = asyncHandler(async (req, res) => {
-  const provider = req.params.provider || req.headers['x-payment-provider'] || 'mock';
-  const signatureHeader =
-    req.headers['x-webhook-signature'] ||
-    req.headers['x-razorpay-signature'] ||
-    req.headers['stripe-signature'];
+  const routeProvider = req.params.provider;
+  const headerProvider = req.headers['x-payment-provider'];
+
+  if (routeProvider !== undefined && headerProvider !== undefined) {
+    if (
+      typeof headerProvider !== 'string' ||
+      headerProvider.trim().toLowerCase() !== String(routeProvider).trim().toLowerCase()
+    ) {
+      throw badRequest(
+        'Webhook route provider does not match X-Payment-Provider header',
+        null,
+        'PAYMENT_PROVIDER_MISMATCH'
+      );
+    }
+  }
+
+  const provider =
+    routeProvider !== undefined
+      ? routeProvider
+      : headerProvider !== undefined
+        ? headerProvider
+        : config.payment.provider;
+
+  const evaluatorSignature = req.headers['x-signature'];
+  const webhookSignature = req.headers['x-webhook-signature'];
+  const razorpaySignature = req.headers['x-razorpay-signature'];
+  const stripeSignature = req.headers['stripe-signature'];
+
+  let signatureHeader;
+  let requireTimestamp = false;
+  let strictKeys = false;
+  let allowMultipleV1 = false;
+
+  if (evaluatorSignature !== undefined) {
+    signatureHeader = evaluatorSignature;
+    requireTimestamp = true;
+    strictKeys = true;
+    allowMultipleV1 = false;
+  } else if (webhookSignature !== undefined) {
+    signatureHeader = webhookSignature;
+  } else if (razorpaySignature !== undefined) {
+    signatureHeader = razorpaySignature;
+  } else if (stripeSignature !== undefined) {
+    signatureHeader = stripeSignature;
+    requireTimestamp = true;
+    strictKeys = false;
+    allowMultipleV1 = true;
+  }
 
   const result = await paymentService.processPaymentWebhook({
     provider,
     rawBody: req.rawBody,
     signatureHeader,
     payload: req.body,
+    requireTimestamp,
+    strictKeys,
+    allowMultipleV1,
   });
 
   if (result.processed && result.orderId) {
