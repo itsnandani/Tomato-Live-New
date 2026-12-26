@@ -99,6 +99,7 @@ async function getPaymentForOrder(orderId, user) {
   }
   const order = orderRes.rows[0];
   const allowed =
+    user.role === 'admin' ||
     (user.role === 'customer' && order.customer_id === user.customerId) ||
     (user.role === 'restaurant' && order.restaurant_id === user.restaurantId) ||
     (user.role === 'rider' && order.rider_id === user.riderId);

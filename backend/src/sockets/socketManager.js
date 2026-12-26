@@ -5,6 +5,7 @@ const { resolveUserFromToken } = require('../middleware/auth');
 const riderService = require('../services/rider.service');
 const { calculateOrderEta } = require('../services/eta.service');
 const { isValidCoordinates } = require('../utils/geo');
+const orderStream = require('./orderStream');
 const logger = require('../utils/logger');
 
 let ioInstance = null;
@@ -28,6 +29,7 @@ async function canAccessOrder(orderId, user) {
   );
   if (res.rowCount === 0) return false;
   const order = res.rows[0];
+  if (user.role === 'admin') return true;
   if (user.role === 'customer' && order.customer_id === user.customerId) return true;
   if (user.role === 'restaurant' && order.restaurant_id === user.restaurantId) return true;
   if (user.role === 'rider' && order.rider_id === user.riderId) return true;
@@ -147,9 +149,11 @@ function getIO() {
 }
 
 function emitToOrder(orderId, event, payload) {
-  if (ioInstance && orderId) {
+  if (!orderId) return;
+  if (ioInstance) {
     ioInstance.to(`order:${orderId}`).emit(event, payload);
   }
+  orderStream.publishOrderEvent(orderId, event, payload);
 }
 
 function emitToRider(riderId, event, payload) {
@@ -165,7 +169,6 @@ function emitToRestaurant(restaurantId, event, payload) {
 }
 
 function broadcastRiderLocation(riderId, rider, activeOrders = []) {
-  if (!ioInstance) return;
   for (const order of activeOrders) {
     const eta = calculateOrderEta(order, null, rider);
     emitToOrder(order.id, 'order:rider_location', {
@@ -183,6 +186,7 @@ function broadcastRiderLocation(riderId, rider, activeOrders = []) {
 }
 
 async function closeSocketServer() {
+  orderStream.closeAllStreams();
   if (ioInstance) {
     await new Promise((resolve) => ioInstance.close(resolve));
     ioInstance = null;

@@ -6,6 +6,7 @@ const { sha256Hex } = require('../utils/crypto');
 const { unauthorized, forbidden } = require('../utils/errors');
 
 const REVOKED_TOKEN_PREFIX = 'auth:revoked:';
+const VALID_ROLES = Object.freeze(['customer', 'restaurant', 'rider', 'admin']);
 
 function extractToken(req) {
   const header = req.headers.authorization;
@@ -75,6 +76,9 @@ async function resolveUserFromToken(token) {
   }
 
   const row = userRes.rows[0];
+  if (!VALID_ROLES.includes(row.role)) {
+    throw unauthorized('Account has an invalid role', 'INVALID_ROLE');
+  }
   return {
     id: row.id,
     email: row.email,
@@ -115,6 +119,7 @@ function authorize(...allowedRoles) {
 }
 
 module.exports = {
+  VALID_ROLES,
   authenticate,
   authorize,
   resolveUserFromToken,

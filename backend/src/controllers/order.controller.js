@@ -2,6 +2,7 @@ const orderService = require('../services/order.service');
 const dispatchService = require('../services/dispatch.service');
 const dispatchQueue = require('../queues/dispatch.queue');
 const socketManager = require('../sockets/socketManager');
+const orderStream = require('../sockets/orderStream');
 const asyncHandler = require('../middleware/asyncHandler');
 const logger = require('../utils/logger');
 
@@ -51,6 +52,67 @@ const getById = asyncHandler(async (req, res) => {
 const getHistory = asyncHandler(async (req, res) => {
   const history = await orderService.getOrderHistory(req.params.id, req.user);
   res.json({ success: true, data: history });
+});
+
+const trackOrderStream = asyncHandler(async (req, res) => {
+  // Enforce existence (404) and ownership/role access (403) before opening SSE stream
+  const order = await orderService.getOrderById(req.params.id, req.user);
+
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
+  if (typeof res.flushHeaders === 'function') {
+    res.flushHeaders();
+  }
+
+  const snapshot = {
+    orderId: order.id,
+    orderNumber: order.order_number,
+    status: order.status,
+    paymentStatus: order.payment_status,
+    riderId: order.rider_id || null,
+    riderLocation:
+      order.rider_id && order.rider_latitude != null && order.rider_longitude != null
+        ? {
+            latitude: order.rider_latitude,
+            longitude: order.rider_longitude,
+            recordedAt: order.rider_last_location_at,
+          }
+        : null,
+    eta: order.eta || null,
+    updatedAt: order.updated_at,
+  };
+  res.write(orderStream.formatSseEvent('snapshot', snapshot));
+
+  const unsubscribe = orderStream.addSubscriber(order.id, res);
+  const heartbeatMs = Number(process.env.SSE_HEARTBEAT_INTERVAL_MS || 15000);
+  const heartbeatTimer = setInterval(() => {
+    if (res.writableEnded || res.destroyed) {
+      cleanup();
+      return;
+    }
+    try {
+      res.write(': heartbeat\n\n');
+    } catch {
+      cleanup();
+    }
+  }, Math.max(1000, heartbeatMs));
+  if (typeof heartbeatTimer.unref === 'function') {
+    heartbeatTimer.unref();
+  }
+
+  let cleaned = false;
+  function cleanup() {
+    if (cleaned) return;
+    cleaned = true;
+    clearInterval(heartbeatTimer);
+    unsubscribe();
+  }
+
+  req.on('close', cleanup);
+  res.on('close', cleanup);
+  res.on('error', cleanup);
 });
 
 async function applyOrderStatusUpdate(req) {
@@ -115,6 +177,7 @@ module.exports = {
   list,
   getById,
   getHistory,
+  trackOrderStream,
   updateStatus,
   updateStatusContract,
 };

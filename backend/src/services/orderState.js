@@ -28,6 +28,7 @@ const ROLE_TRANSITIONS = Object.freeze({
     PICKED_UP: ['OUT_FOR_DELIVERY'],
     OUT_FOR_DELIVERY: ['DELIVERED'],
   },
+  admin: ALLOWED_TRANSITIONS,
   system: ALLOWED_TRANSITIONS,
 });
 

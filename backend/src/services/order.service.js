@@ -83,6 +83,7 @@ async function fetchOrderFull(clientOrDb, orderId) {
 }
 
 function assertOrderAccess(order, user) {
+  if (user.role === 'admin') return true;
   if (user.role === 'customer' && order.customer_id === user.customerId) return true;
   if (user.role === 'restaurant' && order.restaurant_id === user.restaurantId) return true;
   if (user.role === 'rider' && order.rider_id === user.riderId) return true;
@@ -282,6 +283,8 @@ async function listOrdersForUser(user, { status, limit = 25, offset = 0 } = {}) 
   } else if (user.role === 'rider') {
     params.push(user.riderId);
     conditions.push(`o.rider_id = $${params.length}`);
+  } else if (user.role !== 'admin') {
+    throw forbidden('You do not have access to list orders', 'ORDER_ACCESS_DENIED');
   }
 
   if (status) {
@@ -289,6 +292,7 @@ async function listOrdersForUser(user, { status, limit = 25, offset = 0 } = {}) 
     conditions.push(`o.status = $${params.length}`);
   }
 
+  const whereClause = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
   params.push(limit);
   const limitParam = `$${params.length}`;
   params.push(offset);
@@ -311,7 +315,7 @@ async function listOrdersForUser(user, { status, limit = 25, offset = 0 } = {}) 
      JOIN users cu ON cu.id = c.user_id
      LEFT JOIN riders rd ON rd.id = o.rider_id
      LEFT JOIN users ru ON ru.id = rd.user_id
-     WHERE ${conditions.join(' AND ')}
+     ${whereClause}
      ORDER BY o.created_at DESC
      LIMIT ${limitParam} OFFSET ${offsetParam}`,
     params

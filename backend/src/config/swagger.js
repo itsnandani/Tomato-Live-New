@@ -253,6 +253,32 @@ const swaggerSpec = {
         responses: { 200: { description: 'Order details' }, 403: { description: 'Access denied' } },
       },
     },
+    '/api/orders/{id}/track': {
+      get: {
+        tags: ['Orders'],
+        summary: 'Stream real-time order status, rider GPS location, and ETA updates via SSE',
+        description:
+          'Authenticated Server-Sent Events (`text/event-stream`) stream scoped to authorized order participants ' +
+          '(owning customer, restaurant, assigned rider, or admin). Emits initial `snapshot`, followed by ' +
+          '`order:status_updated`, `order:rider_location`, `order:eta_updated`, `dispatch:assigned`, and `payment:updated`, ' +
+          'plus `: heartbeat` keep-alives.',
+        security: [{ bearerAuth: [] }],
+        parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string', format: 'uuid' } }],
+        responses: {
+          200: {
+            description: 'SSE event stream',
+            content: {
+              'text/event-stream': {
+                schema: { type: 'string' },
+              },
+            },
+          },
+          401: { description: 'Missing or invalid JWT token' },
+          403: { description: 'Access denied to this order stream' },
+          404: { description: 'Order not found' },
+        },
+      },
+    },
     '/api/orders/{id}/status': {
       patch: {
         tags: ['Orders'],
