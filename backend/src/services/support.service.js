@@ -6,32 +6,111 @@ const { calculateOrderEta } = require('./eta.service');
 const ORDER_NUMBER_REGEX = /\b(TML-[A-Z0-9]+-[A-Z0-9]+)\b/i;
 const UUID_REGEX = /\b([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\b/i;
 
-function classifyDelay(order, eta) {
-  if (!order) return { level: 'NOT_APPLICABLE', minutesOverdue: 0, summary: 'No order selected' };
+const CURRENCY_SYMBOLS = Object.freeze({
+  INR: '₹',
+  USD: '$',
+  EUR: '€',
+  GBP: '£',
+});
+
+function resolveCurrencyCode(currency) {
+  const code = String(currency || config.payment.currency || 'INR')
+    .trim()
+    .toUpperCase();
+  return code || 'INR';
+}
+
+function formatMoney(amountCents, currency) {
+  const code = resolveCurrencyCode(currency);
+  const symbol = CURRENCY_SYMBOLS[code] || `${code} `;
+  const cents = Number(amountCents);
+  const major = Number.isFinite(cents) ? (cents / 100).toFixed(2) : '0.00';
+  return `${symbol}${major}`;
+}
+
+function sanitizeLlmCurrency(text, currency) {
+  if (!text || typeof text !== 'string') return text;
+  const code = resolveCurrencyCode(currency);
+  if (code === 'USD') return text;
+  const symbol = CURRENCY_SYMBOLS[code] || `${code} `;
+  // Never allow hallucinated USD symbols or "USD" prefix for non-USD orders (e.g. INR $197.50 -> ₹197.50)
+  return text
+    .replace(/\$\s*(\d+(?:,\d{3})*(?:\.\d{1,2})?)/g, `${symbol}$1`)
+    .replace(/\bUSD\s*(\d+(?:,\d{3})*(?:\.\d{1,2})?)/gi, `${code} $1`);
+}
+
+function hasContradictoryDelayClaim(text, delayClassification) {
+  if (!text || !delayClassification || delayClassification.level === 'NOT_APPLICABLE') {
+    return false;
+  }
+  const expected = delayClassification.minutesOverdue;
+  const patterns = [
+    /\b(\d+)\s*(?:min(?:ute)?s?)\s*(?:overdue|behind schedule|late|delayed)\b/gi,
+    /\b(?:overdue|behind schedule|delayed)\s*(?:by\s*)?(?:~|about|approximately|around)?\s*(\d+)\s*(?:min(?:ute)?s?)\b/gi,
+  ];
+  for (const re of patterns) {
+    let match;
+    while ((match = re.exec(text)) !== null) {
+      const claimed = Number(match[1]);
+      if (Number.isFinite(claimed) && claimed !== expected) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function classifyDelay(order, eta, nowMs = Date.now()) {
+  if (!order) {
+    return {
+      level: 'NOT_APPLICABLE',
+      minutesOverdue: 0,
+      elapsedMinutes: 0,
+      expectedTotalMinutes: 0,
+      summary: 'No order selected',
+    };
+  }
   if (['DELIVERED', 'CANCELLED'].includes(order.status)) {
     return {
       level: 'NOT_APPLICABLE',
       minutesOverdue: 0,
+      elapsedMinutes: 0,
+      expectedTotalMinutes: 0,
       summary: `Order is already ${order.status.toLowerCase()}.`,
     };
   }
 
-  const createdMs = new Date(order.created_at).getTime();
-  const elapsedMin = Math.max(0, (Date.now() - createdMs) / 60000);
+  const createdMs = order.created_at ? new Date(order.created_at).getTime() : NaN;
   const expectedTotalMin = Number(order.prep_time_minutes || 25) + 20;
-  const overdue = Math.round(elapsedMin - expectedTotalMin);
+  if (!Number.isFinite(createdMs)) {
+    return {
+      level: 'NOT_APPLICABLE',
+      minutesOverdue: 0,
+      elapsedMinutes: 0,
+      expectedTotalMinutes: expectedTotalMin,
+      summary: 'Order timestamp unavailable for delay calculation.',
+    };
+  }
+
+  const elapsedMin = Math.max(0, Math.floor((nowMs - createdMs) / 60000));
+  const overdue = Math.max(0, elapsedMin - expectedTotalMin);
+  const etaNote = eta && eta.etaMinutes > 0 ? ` (ETA ~${eta.etaMinutes} min)` : '';
 
   if (overdue <= 0) {
     return {
       level: 'ON_TIME',
       minutesOverdue: 0,
-      summary: `Your order is on schedule${eta ? ` (ETA ~${eta.etaMinutes} min)` : ''}.`,
+      elapsedMinutes: elapsedMin,
+      expectedTotalMinutes: expectedTotalMin,
+      summary: `Your order is on schedule${etaNote}.`,
     };
   }
   if (overdue <= 10) {
     return {
       level: 'SLIGHT_DELAY',
       minutesOverdue: overdue,
+      elapsedMinutes: elapsedMin,
+      expectedTotalMinutes: expectedTotalMin,
       summary: `Slightly behind schedule by ~${overdue} min.`,
     };
   }
@@ -39,12 +118,16 @@ function classifyDelay(order, eta) {
     return {
       level: 'MODERATE_DELAY',
       minutesOverdue: overdue,
+      elapsedMinutes: elapsedMin,
+      expectedTotalMinutes: expectedTotalMin,
       summary: `Moderately delayed by ~${overdue} min.`,
     };
   }
   return {
     level: 'SEVERE_DELAY',
     minutesOverdue: overdue,
+    elapsedMinutes: elapsedMin,
+    expectedTotalMinutes: expectedTotalMin,
     summary: `Significantly delayed by ~${overdue} min — escalated support recommended.`,
   };
 }
@@ -69,11 +152,13 @@ async function lookupCustomerOrder(user, { orderId, orderNumber, message }) {
            r.name AS restaurant_name, r.latitude AS restaurant_latitude,
            r.longitude AS restaurant_longitude, r.prep_time_minutes,
            ru.full_name AS rider_name,
-           rd.current_latitude AS rider_latitude, rd.current_longitude AS rider_longitude
+           rd.current_latitude AS rider_latitude, rd.current_longitude AS rider_longitude,
+           p.currency AS payment_currency, p.amount_cents AS payment_amount_cents
     FROM orders o
     JOIN restaurants r ON r.id = o.restaurant_id
     LEFT JOIN riders rd ON rd.id = o.rider_id
     LEFT JOIN users ru ON ru.id = rd.user_id
+    LEFT JOIN payments p ON p.order_id = o.id
   `;
 
   if (extractedUuid) {
@@ -108,7 +193,10 @@ function buildGroundedFallbackReply({ intent, order, eta, delayClassification })
     );
   }
 
-  const totalFormatted = `₹${(order.total_cents / 100).toFixed(2)}`;
+  const currency = resolveCurrencyCode(order.payment_currency);
+  const amountCents =
+    order.payment_amount_cents != null ? order.payment_amount_cents : order.total_cents;
+  const totalFormatted = formatMoney(amountCents, currency);
   const statusLabel = order.status.replace(/_/g, ' ');
   const riderText = order.rider_name
     ? `Your rider is ${order.rider_name}.`
@@ -161,8 +249,10 @@ async function callExternalLLM({ message, contextSummary }) {
           {
             role: 'system',
             content:
-              'You are Tomato Live Customer Support. Answer ONLY using the verified database facts provided. ' +
-              'Never invent refunds, credits, ETAs, or order details. Be concise, polite, and clear.',
+              'You are Tomato Live Customer Support. Answer ONLY using the verified database facts provided in VERIFIED_ORDER_CONTEXT. ' +
+              'ALWAYS copy orderNumber, status, riderName, etaMinutes, paymentStatus, delayLevel, minutesOverdue, currency, and totalFormatted verbatim. ' +
+              'NEVER convert currencies, NEVER use $ or USD when currency is INR (use ₹ / INR exactly as given in totalFormatted), and NEVER recalculate or invent delay minutes, ETAs, refunds, credits, or order details. ' +
+              'Be concise, polite, and clear.',
           },
           {
             role: 'system',
@@ -193,6 +283,7 @@ async function callExternalLLM({ message, contextSummary }) {
 }
 
 async function handleSupportChat(user, { message, orderId, orderNumber }) {
+  const nowMs = Date.now();
   const intent = detectIntent(message);
   const order =
     user.role === 'customer'
@@ -213,7 +304,14 @@ async function handleSupportChat(user, { message, orderId, orderNumber }) {
       )
     : null;
 
-  const delayClassification = classifyDelay(order, eta);
+  const delayClassification = classifyDelay(order, eta, nowMs);
+  const currency = resolveCurrencyCode(order?.payment_currency);
+  const authoritativeAmountCents =
+    order && order.payment_amount_cents != null
+      ? Number(order.payment_amount_cents)
+      : order
+        ? Number(order.total_cents)
+        : null;
 
   const orderContext = order
     ? {
@@ -222,30 +320,48 @@ async function handleSupportChat(user, { message, orderId, orderNumber }) {
         restaurantName: order.restaurant_name,
         status: order.status,
         paymentStatus: order.payment_status,
-        totalCents: order.total_cents,
+        currency,
+        currencySymbol: CURRENCY_SYMBOLS[currency] || `${currency} `,
+        totalCents: authoritativeAmountCents,
+        totalFormatted: formatMoney(authoritativeAmountCents, currency),
         riderName: order.rider_name || null,
         etaMinutes: eta?.etaMinutes ?? null,
+        createdAt: order.created_at,
+        elapsedMinutes: delayClassification.elapsedMinutes,
+        expectedTotalMinutes: delayClassification.expectedTotalMinutes,
         delayLevel: delayClassification.level,
         minutesOverdue: delayClassification.minutesOverdue,
       }
     : null;
 
-  const llmReply = await callExternalLLM({
+  const rawLlmReply = await callExternalLLM({
     message,
     contextSummary: { intent, orderContext, delayClassification },
   });
 
-  const reply =
-    llmReply ||
-    buildGroundedFallbackReply({ intent, order, eta, delayClassification });
+  const sanitizedLlmReply = rawLlmReply ? sanitizeLlmCurrency(rawLlmReply, currency) : null;
+  const rejectedForMismatch = Boolean(
+    sanitizedLlmReply && hasContradictoryDelayClaim(sanitizedLlmReply, delayClassification)
+  );
+  if (rejectedForMismatch) {
+    logger.warn('AI support reply contradicted grounded delay calculation; using fallback', {
+      orderNumber: order?.order_number,
+      expectedMinutesOverdue: delayClassification.minutesOverdue,
+    });
+  }
+
+  const useLlm = Boolean(sanitizedLlmReply && !rejectedForMismatch);
+  const reply = useLlm
+    ? sanitizedLlmReply
+    : buildGroundedFallbackReply({ intent, order, eta, delayClassification });
 
   return {
     reply,
     intent,
     delayClassification,
     orderContext,
-    source: llmReply ? 'llm' : 'grounded-fallback',
-    disclaimer: llmReply
+    source: useLlm ? 'llm' : 'grounded-fallback',
+    disclaimer: useLlm
       ? 'AI response grounded in live order data.'
       : 'Response generated directly from verified live order data (no external AI key required).',
   };
@@ -255,4 +371,7 @@ module.exports = {
   handleSupportChat,
   classifyDelay,
   detectIntent,
+  formatMoney,
+  sanitizeLlmCurrency,
+  hasContradictoryDelayClaim,
 };
