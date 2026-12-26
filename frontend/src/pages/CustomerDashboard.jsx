@@ -9,6 +9,7 @@ import CustomerProfile from '../components/CustomerProfile';
 export default function CustomerDashboard({ activeTab, setActiveTab, socket }) {
   const { user } = useAuth();
   const [restaurants, setRestaurants] = useState([]);
+  const [availableCuisines, setAvailableCuisines] = useState([]);
   const [selectedRestaurant, setSelectedRestaurant] = useState(null);
   const [search, setSearch] = useState('');
   const [cuisineFilter, setCuisineFilter] = useState('');
@@ -44,6 +45,26 @@ export default function CustomerDashboard({ activeTab, setActiveTab, socket }) {
       const qs = params.toString() ? `?${params.toString()}` : '';
       const res = await apiFetch(`/api/restaurants${qs}`);
       setRestaurants(res.data);
+
+      // Keep dropdown options populated dynamically from API responses so selecting
+      // a cuisine never hides the other available cuisines from the filter menu.
+      setAvailableCuisines((prev) => {
+        const byLower = new Map();
+        for (const c of prev) {
+          const trimmed = String(c || '').trim();
+          if (trimmed) byLower.set(trimmed.toLowerCase(), trimmed);
+        }
+        for (const r of res.data || []) {
+          const trimmed = String(r.cuisine_type || '').trim();
+          if (trimmed && !byLower.has(trimmed.toLowerCase())) {
+            byLower.set(trimmed.toLowerCase(), trimmed);
+          }
+        }
+        if (cuisineFilter && !byLower.has(cuisineFilter.toLowerCase())) {
+          byLower.set(cuisineFilter.toLowerCase(), cuisineFilter);
+        }
+        return [...byLower.values()].sort((a, b) => a.localeCompare(b));
+      });
     } catch (err) {
       setError(err.message);
     } finally {
@@ -255,14 +276,16 @@ export default function CustomerDashboard({ activeTab, setActiveTab, socket }) {
                 <select
                   className="select"
                   style={{ width: 'auto' }}
+                  aria-label="Filter restaurants by cuisine"
                   value={cuisineFilter}
                   onChange={(e) => setCuisineFilter(e.target.value)}
                 >
                   <option value="">All Cuisines</option>
-                  <option value="Indian">Indian</option>
-                  <option value="Italian">Italian</option>
-                  <option value="Chinese">Chinese</option>
-                  <option value="Multi-Cuisine">Multi-Cuisine</option>
+                  {availableCuisines.map((cuisine) => (
+                    <option key={cuisine} value={cuisine}>
+                      {cuisine}
+                    </option>
+                  ))}
                 </select>
                 <label className="toggle-pill">
                   <input

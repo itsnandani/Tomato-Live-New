@@ -8,7 +8,11 @@ export function getCuisineImage(cuisineType = '', restaurantName = '') {
   const key = `${cuisineType} ${restaurantName}`.toLowerCase();
   if (/italian|pizza|pasta|napoli|roma|hearth|olive/.test(key)) return italianImg;
   if (/chinese|asian|wok|bento|noodle|dim sum|lantern/.test(key)) return chineseImg;
-  if (/indian|tandoor|curry|spice|masala|mughlai|saffron|bombay|deccan|mint|zomato/.test(key)) {
+  if (
+    /indian|bengali|bhojon|kolkata|dakshin|dosa|tandoor|curry|spice|masala|mughlai|nizam|biryani|chaat|street food|bazaar|saffron|bombay|deccan|mint|zomato/.test(
+      key
+    )
+  ) {
     return indianImg;
   }
   return multicuisineImg;

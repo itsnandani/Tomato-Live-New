@@ -56,7 +56,38 @@ async function withRolledBackDb(fn) {
   }
 }
 
+const EXPECTED_RESTAURANT_COUNT = RESTAURANT_SPECS.length;
+const EXPECTED_TOTAL_MENU_ITEMS = RESTAURANT_SPECS.reduce((sum, r) => sum + r.items.length, 0);
+const REQUIRED_CUISINES = [
+  'North Indian',
+  'South Indian',
+  'Chinese',
+  'Italian',
+  'Mughlai',
+  'Bengali',
+  'Fast Food',
+  'Street Food',
+  'Desserts',
+];
+
 describe('Seed Script — Production Showcase Mode & Dev Preservation', () => {
+  test('RESTAURANT_SPECS defines 9 distinct showcase restaurants covering all required cuisines with 5-8 items each', () => {
+    expect(RESTAURANT_SPECS).toHaveLength(9);
+    const names = new Set(RESTAURANT_SPECS.map((r) => r.name));
+    const emails = new Set(RESTAURANT_SPECS.map((r) => r.email));
+    const cuisines = RESTAURANT_SPECS.map((r) => r.cuisine_type);
+    expect(names.size).toBe(9);
+    expect(emails.size).toBe(9);
+    for (const cuisine of REQUIRED_CUISINES) {
+      expect(cuisines).toContain(cuisine);
+    }
+    for (const spec of RESTAURANT_SPECS) {
+      expect(spec.items.length).toBeGreaterThanOrEqual(5);
+      expect(spec.items.length).toBeLessThanOrEqual(8);
+    }
+    expect(EXPECTED_TOTAL_MENU_ITEMS).toBe(53);
+  });
+
   test('resolveSeedMode defaults to showcase in production or SEED_DEMO_MODE=showcase, dev otherwise', () => {
     const prevNodeEnv = process.env.NODE_ENV;
     const prevDemoMode = process.env.SEED_DEMO_MODE;
@@ -80,7 +111,7 @@ describe('Seed Script — Production Showcase Mode & Dev Preservation', () => {
     }
   });
 
-  itDb('showcase mode creates 2 open restaurants x 4 available items with inactive random-hash owners, no customer/rider, preserves zomato, and is insert-only on repeat', async () => {
+  itDb('showcase mode creates 9 open restaurants (5-8 available items each, 53 total) with inactive random-hash owners, no customer/rider, preserves zomato, and is insert-only on repeat', async () => {
     await withRolledBackDb(async (client) => {
       // Simulate clean Neon state inside this uncommitted transaction:
       // remove only the demo emails inside this rolled-back tx (never committed!)
@@ -121,14 +152,14 @@ describe('Seed Script — Production Showcase Mode & Dev Preservation', () => {
         const loggedText = logSpy.mock.calls.flat().join(' ');
         expect(loggedText).not.toMatch(/DemoPass|password:|@tomatolive\.dev/i);
 
-        // First run inserts exactly 2 owners, 2 restaurants, 8 menu items, 0 customers/riders
+        // First run inserts exactly 9 owners, 9 restaurants, 53 menu items, 0 customers/riders
         expect(firstSummary).toEqual({
           mode: 'showcase',
-          usersInserted: 2,
+          usersInserted: EXPECTED_RESTAURANT_COUNT,
           customersInserted: 0,
-          restaurantsInserted: 2,
+          restaurantsInserted: EXPECTED_RESTAURANT_COUNT,
           restaurantsExisting: 0,
-          menuItemsInserted: 8,
+          menuItemsInserted: EXPECTED_TOTAL_MENU_ITEMS,
           ridersInserted: 0,
         });
 
@@ -139,16 +170,19 @@ describe('Seed Script — Production Showcase Mode & Dev Preservation', () => {
         );
         expect(custCheck.rows[0].cnt).toBe(0);
 
-        // Showcase owners have is_active = FALSE and unique random bcrypt hashes
+        // Showcase owners all have is_active = FALSE and unique random bcrypt hashes
         const ownerRes = await client.query(
           `SELECT id, email, password_hash, full_name, is_active FROM users WHERE email = ANY($1::text[]) ORDER BY email ASC`,
           [RESTAURANT_SPECS.map((r) => r.email)]
         );
-        expect(ownerRes.rowCount).toBe(2);
+        expect(ownerRes.rowCount).toBe(EXPECTED_RESTAURANT_COUNT);
         expect(ownerRes.rows.every((u) => u.is_active === false)).toBe(true);
-        expect(ownerRes.rows[0].password_hash).not.toBe(ownerRes.rows[1].password_hash);
-        expect(await bcrypt.compare('DemoPass@123', ownerRes.rows[0].password_hash)).toBe(false);
-        expect(await bcrypt.compare('DemoPass@123', ownerRes.rows[1].password_hash)).toBe(false);
+        expect(new Set(ownerRes.rows.map((u) => u.password_hash)).size).toBe(
+          EXPECTED_RESTAURANT_COUNT
+        );
+        for (const owner of ownerRes.rows) {
+          expect(await bcrypt.compare('DemoPass@123', owner.password_hash)).toBe(false);
+        }
 
         // Showcase owner login MUST be rejected with 401 ACCOUNT_INACTIVE
         for (const r of RESTAURANT_SPECS) {
@@ -157,16 +191,17 @@ describe('Seed Script — Production Showcase Mode & Dev Preservation', () => {
           ).rejects.toMatchObject({ statusCode: 401, code: 'ACCOUNT_INACTIVE' });
         }
 
-        // Public listing shows both showcase restaurants AND zomato
+        // Public listing shows all 9 showcase restaurants AND zomato
         const publicList = await restaurantService.listRestaurants({ onlyOpen: true });
         for (const spec of RESTAURANT_SPECS) {
           const found = publicList.find((row) => row.name === spec.name);
           expect(found).toBeTruthy();
+          expect(found.cuisine_type).toBe(spec.cuisine_type);
           expect(found.is_open).toBe(true);
-          expect(found.available_items_count).toBe(4);
+          expect(found.available_items_count).toBe(spec.items.length);
 
           const menuData = await restaurantService.getRestaurantWithMenu(found.id);
-          expect(menuData.menuItems).toHaveLength(4);
+          expect(menuData.menuItems).toHaveLength(spec.items.length);
           expect(menuData.menuItems.every((m) => m.is_available === true)).toBe(true);
         }
         expect(publicList.some((row) => row.id === zomatoRow.id)).toBe(true);
@@ -184,7 +219,7 @@ describe('Seed Script — Production Showcase Mode & Dev Preservation', () => {
           usersInserted: 0,
           customersInserted: 0,
           restaurantsInserted: 0,
-          restaurantsExisting: 2,
+          restaurantsExisting: EXPECTED_RESTAURANT_COUNT,
           menuItemsInserted: 0,
           ridersInserted: 0,
         });
@@ -197,7 +232,7 @@ describe('Seed Script — Production Showcase Mode & Dev Preservation', () => {
         );
         expect(preservedOwner.rows[0].full_name).toBe('Custom Preserved Owner');
         expect(preservedOwner.rows[0].rest_name).toBe(RESTAURANT_SPECS[0].name);
-        expect(preservedOwner.rows[0].item_cnt).toBe(4);
+        expect(preservedOwner.rows[0].item_cnt).toBe(RESTAURANT_SPECS[0].items.length);
 
         // Existing zomato restaurant row remained completely untouched
         const zomatoAfter = (await client.query('SELECT * FROM restaurants WHERE id = $1', [zomatoRow.id])).rows[0];
@@ -369,19 +404,19 @@ describe('Seed Script — Production Showcase Mode & Dev Preservation', () => {
         [restId]
       );
 
-      // Run showcase mode: inserts 2 missing items for restaurant 1 + 4 items for restaurant 2 = 6 total
+      // Run showcase mode: backfills missing items for restaurant 1 + all items for the other 8 restaurants
       const firstRun = await seed({ mode: 'showcase', client, silent: true });
-      expect(firstRun.usersInserted).toBe(1);
-      expect(firstRun.restaurantsInserted).toBe(1);
+      expect(firstRun.usersInserted).toBe(EXPECTED_RESTAURANT_COUNT - 1);
+      expect(firstRun.restaurantsInserted).toBe(EXPECTED_RESTAURANT_COUNT - 1);
       expect(firstRun.restaurantsExisting).toBe(1);
-      expect(firstRun.menuItemsInserted).toBe(6);
+      expect(firstRun.menuItemsInserted).toBe(EXPECTED_TOTAL_MENU_ITEMS - 2);
 
-      // Restaurant 1 now has 2 existing + 1 custom + 2 backfilled = 5 items
+      // Restaurant 1 now has 2 existing + 1 custom + (expected - 2) backfilled items
       const itemsRes = await client.query(
         'SELECT name, description, price_cents FROM menu_items WHERE restaurant_id = $1 ORDER BY name ASC',
         [restId]
       );
-      expect(itemsRes.rowCount).toBe(5);
+      expect(itemsRes.rowCount).toBe(firstSpec.items.length + 1);
 
       // Existing customized item was NOT overwritten
       const customized = itemsRes.rows.find((m) => m.name === item0[0]);
@@ -399,7 +434,7 @@ describe('Seed Script — Production Showcase Mode & Dev Preservation', () => {
     });
   });
 
-  itDb('dev mode preserves existing behavior (active demo customer, 2 restaurants x 4 items, 2 riders)', async () => {
+  itDb('dev mode preserves existing behavior (active demo customer, 9 restaurants with 53 items, 2 riders)', async () => {
     await withRolledBackDb(async (client) => {
       const demoEmails = [
         'customer@tomatolive.dev',
@@ -418,7 +453,7 @@ describe('Seed Script — Production Showcase Mode & Dev Preservation', () => {
           `SELECT email, role, is_active FROM users WHERE email = ANY($1::text[])`,
           [demoEmails]
         );
-        expect(usersRes.rowCount).toBe(5);
+        expect(usersRes.rowCount).toBe(3 + EXPECTED_RESTAURANT_COUNT);
         expect(usersRes.rows.every((u) => u.is_active === true)).toBe(true);
 
         const custLogin = await authService.login({
@@ -442,7 +477,7 @@ describe('Seed Script — Production Showcase Mode & Dev Preservation', () => {
            WHERE u.email = ANY($1::text[])`,
           [RESTAURANT_SPECS.map((r) => r.email)]
         );
-        expect(menuRes.rows[0].cnt).toBe(8);
+        expect(menuRes.rows[0].cnt).toBe(EXPECTED_TOTAL_MENU_ITEMS);
       } finally {
         logSpy.mockRestore();
       }
