@@ -49,6 +49,136 @@ function isRazorpayConfigured() {
 }
 
 /**
+ * Return safe public payment configuration for frontend checkout UI.
+ * NEVER exposes RAZORPAY_KEY_SECRET, RAZORPAY_WEBHOOK_SECRET, or PAYMENT_WEBHOOK_SECRET.
+ */
+function getPublicPaymentConfig() {
+  const rzpReady = isRazorpayConfigured();
+  return {
+    provider: config.payment.provider,
+    currency: config.payment.currency,
+    allowMockSimulation: config.payment.allowMockSimulation,
+    razorpayConfigured: rzpReady,
+    razorpayKeyId: rzpReady ? config.payment.razorpay.keyId : null,
+  };
+}
+
+/**
+ * Timing-safe verification of Razorpay Checkout callback signature:
+ * HMAC-SHA256(razorpay_order_id + "|" + razorpay_payment_id, RAZORPAY_KEY_SECRET).
+ */
+function verifyRazorpayCheckoutSignature(orderId, paymentId, signatureHex, secret) {
+  if (!orderId || !paymentId || !signatureHex || !secret) return false;
+  if (typeof signatureHex !== 'string' || !/^[a-fA-F0-9]{64}$/.test(signatureHex.trim())) {
+    return false;
+  }
+  const crypto = require('crypto');
+  const expected = computeHmacSha256(secret, `${orderId}|${paymentId}`);
+  return crypto.timingSafeEqual(
+    Buffer.from(signatureHex.trim(), 'hex'),
+    Buffer.from(expected, 'hex')
+  );
+}
+
+/**
+ * Verify a Razorpay Checkout.js payment callback safely and idempotently.
+ * Records checkout verification and transitions PENDING/FAILED -> AUTHORIZED,
+ * reserving final CAPTURED/PAID settlement for the signed Razorpay webhook
+ * (while preserving CAPTURED/PAID cleanly if the webhook arrived first).
+ */
+async function verifyRazorpayPayment(orderId, user, payload) {
+  if (!isRazorpayConfigured()) {
+    throw new AppError(
+      'Razorpay credentials are not configured (set RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET)',
+      503,
+      'RAZORPAY_NOT_CONFIGURED'
+    );
+  }
+
+  const orderRes = await query(
+    'SELECT id, customer_id, status, payment_status FROM orders WHERE id = $1',
+    [orderId]
+  );
+  if (orderRes.rowCount === 0) {
+    throw notFound('Order not found');
+  }
+  const order = orderRes.rows[0];
+  if (user.role !== 'customer' || order.customer_id !== user.customerId) {
+    throw forbidden('Only the customer who placed this order can verify payment');
+  }
+
+  const { razorpay_order_id, razorpay_payment_id, razorpay_signature } = payload;
+
+  return withTransaction(async (client) => {
+    const payRes = await client.query('SELECT * FROM payments WHERE order_id = $1 FOR UPDATE', [
+      orderId,
+    ]);
+    if (payRes.rowCount === 0) {
+      throw notFound('Payment record not found for this order', 'PAYMENT_NOT_FOUND');
+    }
+    const payment = payRes.rows[0];
+    if (String(payment.provider).toLowerCase() !== 'razorpay') {
+      throw badRequest(
+        'Order payment provider is not Razorpay',
+        null,
+        'PAYMENT_PROVIDER_MISMATCH'
+      );
+    }
+    if (payment.provider_payment_id !== razorpay_order_id) {
+      throw badRequest(
+        'Razorpay order ID does not match this order payment',
+        null,
+        'PAYMENT_ORDER_MISMATCH'
+      );
+    }
+
+    const valid = verifyRazorpayCheckoutSignature(
+      razorpay_order_id,
+      razorpay_payment_id,
+      razorpay_signature,
+      config.payment.razorpay.keySecret
+    );
+    if (!valid) {
+      throw unauthorized('Invalid Razorpay payment signature', 'INVALID_PAYMENT_SIGNATURE');
+    }
+
+    if (payment.status === 'CAPTURED' || payment.status === 'REFUNDED') {
+      return {
+        verified: true,
+        duplicate: true,
+        orderId,
+        payment,
+        orderPaymentStatus: PAYMENT_TO_ORDER_STATUS[payment.status] || order.payment_status,
+      };
+    }
+
+    const nextStatus = canTransitionPayment(payment.status, 'AUTHORIZED')
+      ? 'AUTHORIZED'
+      : payment.status;
+    const mergedMeta = sanitizeMetadata({
+      ...(payment.metadata || {}),
+      razorpayPaymentId: razorpay_payment_id,
+      razorpayOrderId: razorpay_order_id,
+      checkoutVerified: true,
+      checkoutVerifiedAt: new Date().toISOString(),
+    });
+
+    const upd = await client.query(
+      `UPDATE payments SET status = $1, metadata = $2::jsonb WHERE id = $3 RETURNING *`,
+      [nextStatus, JSON.stringify(mergedMeta), payment.id]
+    );
+
+    return {
+      verified: true,
+      duplicate: false,
+      orderId,
+      payment: upd.rows[0],
+      orderPaymentStatus: PAYMENT_TO_ORDER_STATUS[nextStatus] || 'PENDING',
+    };
+  });
+}
+
+/**
  * Create a Razorpay order via the official REST API using Basic Auth.
  * Uses native fetch with timeout — no extra SDK dependency required.
  * Never logs or returns RAZORPAY_KEY_SECRET.
@@ -740,6 +870,9 @@ module.exports = {
   simulateMockWebhook,
   canTransitionPayment,
   isRazorpayConfigured,
+  getPublicPaymentConfig,
+  verifyRazorpayCheckoutSignature,
+  verifyRazorpayPayment,
   createRazorpayOrder,
   normalizeIncomingWebhookPayload,
 };

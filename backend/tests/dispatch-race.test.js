@@ -532,6 +532,10 @@ describe('Phase 3 (G1) — Concurrent Dispatch Race & Constraint Safety', () => 
       const repeatSweep = await dispatchService.sweepReadyOrdersForDispatch({ minAgeSeconds: 0 });
       expect(repeatSweep.offersCreated).toBe(0);
     } finally {
+      await db.query(
+        `UPDATE orders SET status = 'CANCELLED', version = version + 1 WHERE id = $1 AND status IN ('READY_FOR_PICKUP', 'DISPATCHING')`,
+        [orderId]
+      );
       await db.query(`UPDATE riders SET is_online = FALSE, is_available = FALSE WHERE id = $1`, [
         recRiderId,
       ]);

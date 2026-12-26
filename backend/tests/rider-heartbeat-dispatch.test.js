@@ -415,6 +415,10 @@ describe('Backend Rider Freshness & EXPIRED/REJECTED Policy', () => {
       expect(withOfferProfile.body.data.active_order_count).toBe(0);
       expect(withOfferProfile.body.data.pending_offer_count).toBe(1);
     } finally {
+      await db.query(
+        `UPDATE orders SET status = 'CANCELLED', version = version + 1 WHERE id = $1 AND status IN ('READY_FOR_PICKUP', 'DISPATCHING')`,
+        [fx.orderId]
+      );
       await db.query(`UPDATE riders SET is_online = FALSE, is_available = FALSE WHERE id = $1`, [
         fx.riderAId,
       ]);
@@ -464,6 +468,10 @@ describe('Backend Rider Freshness & EXPIRED/REJECTED Policy', () => {
       const afterReject = await dispatchService.dispatchOrder(fx.orderId);
       expect(afterReject.status).toBe('NO_RIDERS_AVAILABLE');
     } finally {
+      await db.query(
+        `UPDATE orders SET status = 'CANCELLED', version = version + 1 WHERE id = $1 AND status IN ('READY_FOR_PICKUP', 'DISPATCHING')`,
+        [fx.orderId]
+      );
       await db.query(`UPDATE riders SET is_online = FALSE, is_available = FALSE WHERE id = $1`, [
         fx.riderAId,
       ]);
@@ -563,6 +571,10 @@ describe('Backend Rider Freshness & EXPIRED/REJECTED Policy', () => {
       expect(pending.rowCount).toBe(1);
       expect(pending.rows[0].rider_id).toBe(fx.riderAId);
     } finally {
+      await db.query(
+        `UPDATE orders SET status = 'CANCELLED', version = version + 1 WHERE id = $1 AND status IN ('READY_FOR_PICKUP', 'DISPATCHING')`,
+        [fx.orderId]
+      );
       await db.query(`UPDATE riders SET is_online = FALSE, is_available = FALSE WHERE id = $1`, [
         fx.riderAId,
       ]);

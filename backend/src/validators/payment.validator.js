@@ -11,6 +11,12 @@ const simulatePaymentSchema = z.object({
   outcome: z.enum(['captured', 'failed', 'authorized', 'refunded']).optional().default('captured'),
 });
 
+const verifyRazorpayPaymentSchema = z.object({
+  razorpay_order_id: z.string().trim().min(1).max(128),
+  razorpay_payment_id: z.string().trim().min(1).max(128),
+  razorpay_signature: z.string().trim().min(1).max(256),
+});
+
 const MAX_METADATA_DEPTH = 10;
 
 const FORBIDDEN_METADATA_KEYS = new Set([
@@ -71,5 +77,6 @@ module.exports = {
   MAX_PROVIDER_LENGTH,
   initiatePaymentSchema,
   simulatePaymentSchema,
+  verifyRazorpayPaymentSchema,
   sanitizeMetadata,
 };

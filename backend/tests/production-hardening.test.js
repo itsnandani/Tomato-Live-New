@@ -550,4 +550,203 @@ describe('Razorpay payment integration & webhook normalization', () => {
       if (restUserId) await db.query('DELETE FROM users WHERE id = $1', [restUserId]).catch(() => {});
     }
   });
+
+  test('end-to-end Razorpay Checkout flow (stub API): config, initiate, verify, fail, capture, duplicate, refund', async () => {
+    if (!dbAvailable) return;
+
+    const app = require('../src/app');
+    const tag = `rzpe2e_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const stubKeyId = 'rzp_test_stub_key';
+    const stubKeySecret = 'rzp_test_stub_secret_never_leak';
+    const stubWebhookSecret = 'rzp_test_stub_whsec_never_leak';
+
+    let seenAuth = null;
+    let seenBody = null;
+    const stubRzpOrderId = `order_stub_${tag}`;
+    const stubServer = http.createServer((req, res) => {
+      if (req.method === 'POST' && req.url === '/v1/orders') {
+        seenAuth = req.headers.authorization;
+        let body = '';
+        req.on('data', (chunk) => { body += chunk.toString(); });
+        req.on('end', () => {
+          seenBody = JSON.parse(body);
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ id: stubRzpOrderId, status: 'created', amount: seenBody.amount, currency: seenBody.currency }));
+        });
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise((resolve) => stubServer.listen(0, '127.0.0.1', resolve));
+    const stubPort = stubServer.address().port;
+
+    config.payment.razorpay.keyId = stubKeyId;
+    config.payment.razorpay.keySecret = stubKeySecret;
+    config.payment.razorpay.webhookSecret = stubWebhookSecret;
+    config.payment.razorpay.apiBaseUrl = `http://127.0.0.1:${stubPort}/v1`;
+
+    let custUserId;
+    let restUserId;
+    let restaurantId;
+    let orderId;
+    const failEvt = `evt_fail_${tag}`;
+    const capEvt = `evt_cap_${tag}`;
+    const refEvt = `evt_ref_${tag}`;
+
+    try {
+      const restReg = await request(app).post('/api/auth/register/restaurant').send({
+        email: `${tag}_rest@test.local`,
+        password: 'StrongPassword123',
+        fullName: 'Rzp E2E Rest',
+        restaurantName: `Rzp E2E Kitchen ${tag}`,
+        address: '10 Test Way',
+        latitude: 12.9716,
+        longitude: 77.6412,
+      });
+      restUserId = restReg.body.data.user.id;
+      restaurantId = restReg.body.data.restaurant.id;
+      const itemRes = await request(app)
+        .post('/api/restaurants/me/menu')
+        .set('Authorization', `Bearer ${restReg.body.data.token}`)
+        .send({ name: 'Rzp Dosa', priceCents: 15000, isVeg: true });
+
+      const custReg = await request(app).post('/api/auth/register/customer').send({
+        email: `${tag}_cust@test.local`,
+        password: 'StrongPassword123',
+        fullName: 'Rzp E2E Cust',
+      });
+      custUserId = custReg.body.data.user.id;
+      const custToken = custReg.body.data.token;
+
+      // 1. Public config never leaks secrets
+      const cfgRes = await request(app)
+        .get('/api/payments/config')
+        .set('Authorization', `Bearer ${custToken}`);
+      expect(cfgRes.status).toBe(200);
+      expect(cfgRes.body.data.razorpayConfigured).toBe(true);
+      expect(cfgRes.body.data.razorpayKeyId).toBe(stubKeyId);
+      expect(JSON.stringify(cfgRes.body)).not.toContain(stubKeySecret);
+      expect(JSON.stringify(cfgRes.body)).not.toContain(stubWebhookSecret);
+
+      // 2. Create order + initiate Razorpay payment via stub HTTP server
+      const ordRes = await request(app)
+        .post('/api/orders')
+        .set('Authorization', `Bearer ${custToken}`)
+        .send({
+          restaurantId,
+          items: [{ menuItemId: itemRes.body.data.id, quantity: 1 }],
+          deliveryAddress: '12 Test Way',
+          deliveryLatitude: 12.975,
+          deliveryLongitude: 77.645,
+        });
+      orderId = ordRes.body.data.id;
+      const totalCents = Number(ordRes.body.data.total_cents);
+
+      const initRes = await request(app)
+        .post(`/api/payments/orders/${orderId}/initiate`)
+        .set('Authorization', `Bearer ${custToken}`)
+        .send({ provider: 'razorpay' });
+      expect(initRes.status).toBe(200);
+      expect(initRes.body.data.provider_payment_id).toBe(stubRzpOrderId);
+      expect(seenAuth).toBe(`Basic ${Buffer.from(`${stubKeyId}:${stubKeySecret}`).toString('base64')}`);
+      expect(seenBody.amount).toBe(totalCents);
+      expect(JSON.stringify(initRes.body)).not.toContain(stubKeySecret);
+
+      // 3. Checkout signature verification: reject wrong order ID & tampered signature
+      const payId = `pay_stub_${tag}`;
+      const goodSig = computeHmacSha256(stubKeySecret, `${stubRzpOrderId}|${payId}`);
+
+      const wrongOrd = await request(app)
+        .post(`/api/payments/orders/${orderId}/verify`)
+        .set('Authorization', `Bearer ${custToken}`)
+        .send({ razorpay_order_id: 'order_wrong_999', razorpay_payment_id: payId, razorpay_signature: goodSig });
+      expect(wrongOrd.status).toBe(400);
+      expect(wrongOrd.body.error.code).toBe('PAYMENT_ORDER_MISMATCH');
+
+      const badSig = await request(app)
+        .post(`/api/payments/orders/${orderId}/verify`)
+        .set('Authorization', `Bearer ${custToken}`)
+        .send({ razorpay_order_id: stubRzpOrderId, razorpay_payment_id: payId, razorpay_signature: 'a'.repeat(64) });
+      expect(badSig.status).toBe(401);
+      expect(badSig.body.error.code).toBe('INVALID_PAYMENT_SIGNATURE');
+
+      const okVerify = await request(app)
+        .post(`/api/payments/orders/${orderId}/verify`)
+        .set('Authorization', `Bearer ${custToken}`)
+        .send({ razorpay_order_id: stubRzpOrderId, razorpay_payment_id: payId, razorpay_signature: goodSig });
+      expect(okVerify.status).toBe(200);
+      expect(okVerify.body.data.verified).toBe(true);
+      expect(okVerify.body.data.payment.status).toBe('AUTHORIZED');
+
+      // 4. Webhook: payment.failed -> FAILED
+      const failRaw = JSON.stringify({
+        event: 'payment.failed',
+        payload: { payment: { entity: { id: payId, order_id: stubRzpOrderId, amount: totalCents, currency: 'INR', notes: { orderId } } } },
+      });
+      const failRes = await request(app)
+        .post('/api/payments/webhook/razorpay')
+        .set('Content-Type', 'application/json')
+        .set('x-razorpay-event-id', failEvt)
+        .set('x-razorpay-signature', computeHmacSha256(stubWebhookSecret, failRaw))
+        .send(failRaw);
+      expect(failRes.status).toBe(200);
+      expect(failRes.body.data.orderPaymentStatus).toBe('FAILED');
+
+      // 5. Webhook: payment.captured -> PAID, then duplicate -> duplicate: true
+      const capRaw = JSON.stringify({
+        event: 'payment.captured',
+        payload: { payment: { entity: { id: payId, order_id: stubRzpOrderId, amount: totalCents, currency: 'INR', notes: { orderId } } } },
+      });
+      const capSig = computeHmacSha256(stubWebhookSecret, capRaw);
+      const capRes = await request(app)
+        .post('/api/payments/webhook/razorpay')
+        .set('Content-Type', 'application/json')
+        .set('x-razorpay-event-id', capEvt)
+        .set('x-razorpay-signature', capSig)
+        .send(capRaw);
+      expect(capRes.status).toBe(200);
+      expect(capRes.body.data.processed).toBe(true);
+      expect(capRes.body.data.orderPaymentStatus).toBe('PAID');
+
+      const dupRes = await request(app)
+        .post('/api/payments/webhook/razorpay')
+        .set('Content-Type', 'application/json')
+        .set('x-razorpay-event-id', capEvt)
+        .set('x-razorpay-signature', capSig)
+        .send(capRaw);
+      expect(dupRes.status).toBe(200);
+      expect(dupRes.body.data.duplicate).toBe(true);
+
+      // 6. Webhook: refund.processed -> REFUNDED
+      const refRaw = JSON.stringify({
+        event: 'refund.processed',
+        payload: { refund: { entity: { id: `rfnd_${tag}`, payment_id: payId, amount: totalCents, currency: 'INR', notes: { orderId } } } },
+      });
+      const refRes = await request(app)
+        .post('/api/payments/webhook/razorpay')
+        .set('Content-Type', 'application/json')
+        .set('x-razorpay-event-id', refEvt)
+        .set('x-razorpay-signature', computeHmacSha256(stubWebhookSecret, refRaw))
+        .send(refRaw);
+      expect(refRes.status).toBe(200);
+      expect(refRes.body.data.orderPaymentStatus).toBe('REFUNDED');
+    } finally {
+      await new Promise((resolve) => stubServer.close(resolve));
+      await db.query(`DELETE FROM webhook_events WHERE provider = 'razorpay' AND event_id = ANY($1::text[])`, [[failEvt, capEvt, refEvt]]).catch(() => {});
+      if (orderId) {
+        await db.query('DELETE FROM order_history WHERE order_id = $1', [orderId]).catch(() => {});
+        await db.query('DELETE FROM order_items WHERE order_id = $1', [orderId]).catch(() => {});
+        await db.query('DELETE FROM payments WHERE order_id = $1', [orderId]).catch(() => {});
+        await db.query('DELETE FROM orders WHERE id = $1', [orderId]).catch(() => {});
+      }
+      if (restaurantId) {
+        await db.query('DELETE FROM menu_items WHERE restaurant_id = $1', [restaurantId]).catch(() => {});
+        await db.query('DELETE FROM restaurants WHERE id = $1', [restaurantId]).catch(() => {});
+      }
+      if (custUserId) await db.query('DELETE FROM customers WHERE user_id = $1', [custUserId]).catch(() => {});
+      const uids = [custUserId, restUserId].filter(Boolean);
+      if (uids.length) await db.query('DELETE FROM users WHERE id = ANY($1::uuid[])', [uids]).catch(() => {});
+    }
+  });
 });

@@ -137,7 +137,8 @@ Customer calls POST /api/support/ask (or /api/support/chat) with JWT
 
 - **Free-tier evaluation deployment (not 50,000 orders/day certified):** The live deployment runs on **Render Free**, **Neon Free PostgreSQL**, and **Upstash Free Redis**. It is intended for functional evaluation and demos — **not** proven production throughput for 50,000 orders/day.
   - A local in-process G2 simulation (`backend/scripts/simulate-dispatch.js`, 200 orders / 100 riders) achieved **200/200 assigned**, **0 double assignments**, and **0 capacity violations** in `12.05s` total (`dispatchPhaseMs: 3405.9`, `createOrder p95: 55.05ms`, `acceptOffer p95: 37.1ms`).
-  - A local single-node load test (`backend/scripts/load-test-50k.js --orders=500 --riders=260 --capacity=2 --concurrency=15 --with-redis`) achieved **500/500 assigned**, **0 double assignments**, **0 capacity violations**, and **0 errors** in `11.50s` (**`43.48 orders/sec`** vs `0.58` daily avg / `2.78` peak / `5.56` 2× burst for 50k/day; `createOrder p95: 94.26ms`, `statusTransition p95: 100.31ms`, `acceptOffer p95: 84.9ms`). Neither local benchmark certifies cloud/sustained 50,000 orders/day throughput.
+  - A local single-node load test (`backend/scripts/load-test-50k.js --orders=500 --riders=260 --capacity=2 --concurrency=15 --with-redis`) achieved **500/500 assigned**, **0 double assignments**, **0 capacity violations**, and **0 errors** in `11.50s` (**`43.48 orders/sec`** vs `0.58` daily avg / `2.78` peak / `5.56` 2× burst for 50k/day; `createOrder p95: 94.26ms`, `statusTransition p95: 100.31ms`, `acceptOffer p95: 84.9ms`).
+  - A local 2-instance mixed-traffic profile test (`--instances=2 --mode=profile --include-mixed-traffic --with-redis`, `150` orders / `100` riders, `1,552` requests) achieved **150/150 assigned**, **`0%` errors**, **`0` double assignments**, **`0` capacity violations**, hitting `1.55 rps` (ramp), `2.80 rps` (peak), and `5.63 rps` (2× burst) with `pg_stat_activity` `maxTotal=22`, `maxActive=5`. An isolated multi-instance staging blueprint (PostgreSQL + PgBouncer + Redis + 2 backend replicas + Nginx) is provided in `docker-compose.staging.yml` + `nginx.staging.conf`. None of the local runs certify cloud 50,000 orders/day throughput.
 - **Horizontal scaling & resilience (implemented vs still required):**
   - **Shared rate limiting (implemented):** `backend/src/middleware/rateLimiters.js` provides `RedisRateLimitStore` using an atomic Lua `INCR+PEXPIRE+PTTL` script (`500/15m` API limiter, `10 failed attempts/15m` per `ip:email` login brute-force limiter with `skipSuccessfulRequests: true`), degrading gracefully to a bounded in-memory `Map` if Redis is unavailable.
   - **Realtime fan-out (implemented):** `socketManager.attachRedisAdapter()` attaches `@socket.io/redis-adapter`, and `orderStream.initRedisPubSub()` fans out SSE events across replicas on Redis channel `tomato:order_events` with `instanceId` self-echo suppression.
@@ -185,7 +186,9 @@ Customer calls POST /api/support/ask (or /api/support/chat) with JWT
 | GET | `/api/dispatch/offers/pending` | Rider | Pending 30s offers |
 | POST | `/api/dispatch/offers/:offerId/accept` | Rider | Accept offer transactionally |
 | POST | `/api/dispatch/offers/:offerId/reject` | Rider | Reject & reassign immediately |
-| POST | `/api/payments/orders/:orderId/initiate` | Customer | Create payment intent record |
+| GET | `/api/payments/config` | Any Auth | Safe public payment config (no secrets) |
+| POST | `/api/payments/orders/:orderId/initiate` | Customer | Create payment intent / Razorpay order |
+| POST | `/api/payments/orders/:orderId/verify` | Customer | Timing-safe Razorpay Checkout signature verify |
 | GET | `/api/payments/orders/:orderId` | Owner / Admin | Payment status |
 | POST | `/api/payments/webhook[/:provider]` | HMAC Sig | Idempotent webhook receiver |
 | POST | `/api/payments/orders/:orderId/simulate` | Customer (flag) | Simulate signed mock webhook |

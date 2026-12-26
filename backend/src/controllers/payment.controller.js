@@ -4,6 +4,28 @@ const socketManager = require('../sockets/socketManager');
 const asyncHandler = require('../middleware/asyncHandler');
 const { badRequest } = require('../utils/errors');
 
+const getConfig = asyncHandler(async (_req, res) => {
+  res.json({ success: true, data: paymentService.getPublicPaymentConfig() });
+});
+
+const verifyRazorpay = asyncHandler(async (req, res) => {
+  const result = await paymentService.verifyRazorpayPayment(
+    req.params.orderId,
+    req.user,
+    req.body
+  );
+
+  if (result.verified && !result.duplicate && result.orderId) {
+    socketManager.emitToOrder(result.orderId, 'payment:updated', {
+      orderId: result.orderId,
+      paymentStatus: result.orderPaymentStatus,
+      status: result.payment.status,
+    });
+  }
+
+  res.json({ success: true, data: result });
+});
+
 const initiate = asyncHandler(async (req, res) => {
   const payment = await paymentService.initiatePayment(
     req.params.orderId,
@@ -109,7 +131,9 @@ const simulate = asyncHandler(async (req, res) => {
 });
 
 module.exports = {
+  getConfig,
   initiate,
+  verifyRazorpay,
   getByOrder,
   webhook,
   simulate,

@@ -29,6 +29,25 @@ function computeRiderProgress(status) {
   }
 }
 
+function loadRazorpayScript() {
+  if (window.Razorpay) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    const existing = document.querySelector('script[data-razorpay-checkout="true"]');
+    if (existing) {
+      existing.addEventListener('load', () => resolve(true), { once: true });
+      existing.addEventListener('error', () => resolve(false), { once: true });
+      return;
+    }
+    const script = document.createElement('script');
+    script.src = 'https://checkout.razorpay.com/v1/checkout.js';
+    script.async = true;
+    script.dataset.razorpayCheckout = 'true';
+    script.onload = () => resolve(true);
+    script.onerror = () => resolve(false);
+    document.body.appendChild(script);
+  });
+}
+
 export default function OrderTracker({ orderId, socket, role, onClose, onOrderUpdated }) {
   const [order, setOrder] = useState(null);
   const [liveCoords, setLiveCoords] = useState(null);
@@ -38,6 +57,12 @@ export default function OrderTracker({ orderId, socket, role, onClose, onOrderUp
   const [actionMsg, setActionMsg] = useState('');
   const [transport, setTransport] = useState('idle');
   const [streamNotice, setStreamNotice] = useState('');
+  const [paymentConfig, setPaymentConfig] = useState({
+    provider: 'mock',
+    allowMockSimulation: true,
+    razorpayConfigured: false,
+    razorpayKeyId: null,
+  });
 
   const loadOrder = useCallback(async () => {
     try {
@@ -61,6 +86,23 @@ export default function OrderTracker({ orderId, socket, role, onClose, onOrderUp
   useEffect(() => {
     loadOrder();
   }, [loadOrder]);
+
+  useEffect(() => {
+    if (role !== 'customer') return undefined;
+    let active = true;
+    apiFetch('/api/payments/config')
+      .then((res) => {
+        if (active && res?.data) {
+          setPaymentConfig(res.data);
+        }
+      })
+      .catch(() => {
+        // Keep safe default mock UI flags if config lookup fails
+      });
+    return () => {
+      active = false;
+    };
+  }, [role]);
 
   useEffect(() => {
     if (!orderId) return undefined;
@@ -115,6 +157,69 @@ export default function OrderTracker({ orderId, socket, role, onClose, onOrderUp
       },
     });
   }, [socket, orderId, loadOrder]);
+
+  const handleRazorpayPay = async () => {
+    setPaying(true);
+    setActionMsg('');
+    setError('');
+    try {
+      const loaded = await loadRazorpayScript();
+      if (!loaded || !window.Razorpay) {
+        throw new Error('Could not load Razorpay Checkout script.');
+      }
+      const initRes = await apiFetch(`/api/payments/orders/${orderId}/initiate`, {
+        method: 'POST',
+        body: JSON.stringify({ provider: 'razorpay' }),
+      });
+      const payment = initRes.data;
+      const keyId = payment?.metadata?.razorpayKeyId || paymentConfig.razorpayKeyId;
+      const rzpOrderId = payment?.metadata?.razorpayOrderId || payment?.provider_payment_id;
+      if (!keyId || !rzpOrderId) {
+        throw new Error('Razorpay order details were incomplete.');
+      }
+
+      const checkout = new window.Razorpay({
+        key: keyId,
+        amount: payment.amount_cents,
+        currency: payment.currency || 'INR',
+        name: 'Tomato Live',
+        description: `Order ${order.order_number}`,
+        order_id: rzpOrderId,
+        handler: async (response) => {
+          try {
+            await apiFetch(`/api/payments/orders/${orderId}/verify`, {
+              method: 'POST',
+              body: JSON.stringify({
+                razorpay_order_id: response.razorpay_order_id,
+                razorpay_payment_id: response.razorpay_payment_id,
+                razorpay_signature: response.razorpay_signature,
+              }),
+            });
+            setActionMsg('Payment signature verified. Awaiting final webhook confirmation.');
+            await loadOrder();
+          } catch (verifyErr) {
+            setError(verifyErr.message);
+          } finally {
+            setPaying(false);
+          }
+        },
+        modal: {
+          ondismiss: () => {
+            setPaying(false);
+            setActionMsg('Razorpay checkout dismissed.');
+          },
+        },
+      });
+      checkout.on('payment.failed', (evt) => {
+        setPaying(false);
+        setError(evt?.error?.description || 'Razorpay payment failed.');
+      });
+      checkout.open();
+    } catch (err) {
+      setError(err.message);
+      setPaying(false);
+    }
+  };
 
   const handleSimulatePay = async (outcome = 'captured') => {
     setPaying(true);
@@ -289,22 +394,36 @@ export default function OrderTracker({ orderId, socket, role, onClose, onOrderUp
             <div className="chip-row" style={{ marginTop: '0.9rem' }}>
               {order.payment_status !== 'PAID' && order.status !== 'CANCELLED' && (
                 <>
-                  <button
-                    type="button"
-                    className="btn btn-success btn-sm"
-                    disabled={paying}
-                    onClick={() => handleSimulatePay('captured')}
-                  >
-                    {paying ? 'Processing...' : 'Pay Now (Mock Webhook)'}
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-danger btn-sm"
-                    disabled={paying}
-                    onClick={() => handleSimulatePay('failed')}
-                  >
-                    Simulate Fail
-                  </button>
+                  {paymentConfig.razorpayConfigured && (
+                    <button
+                      type="button"
+                      className="btn btn-success btn-sm"
+                      disabled={paying}
+                      onClick={handleRazorpayPay}
+                    >
+                      {paying ? 'Opening Checkout...' : 'Pay with Razorpay'}
+                    </button>
+                  )}
+                  {paymentConfig.allowMockSimulation && (
+                    <>
+                      <button
+                        type="button"
+                        className="btn btn-success btn-sm"
+                        disabled={paying}
+                        onClick={() => handleSimulatePay('captured')}
+                      >
+                        {paying ? 'Processing...' : 'Pay Now (Mock Webhook)'}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-danger btn-sm"
+                        disabled={paying}
+                        onClick={() => handleSimulatePay('failed')}
+                      >
+                        Simulate Fail
+                      </button>
+                    </>
+                  )}
                 </>
               )}
               {['PLACED', 'CONFIRMED'].includes(order.status) && (
