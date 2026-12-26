@@ -1,6 +1,7 @@
 import React, { useEffect, useState, useCallback } from 'react';
-import { apiFetch, formatINR } from '../services/api';
+import { apiFetch, formatINR, getApiBase, getToken } from '../services/api';
 import { formatEtaDuration } from '../services/deliveryGeo';
+import { createOrderTrackingController } from '../services/orderTracking';
 
 const STEPS = [
   'PLACED',
@@ -35,6 +36,8 @@ export default function OrderTracker({ orderId, socket, role, onClose, onOrderUp
   const [error, setError] = useState('');
   const [paying, setPaying] = useState(false);
   const [actionMsg, setActionMsg] = useState('');
+  const [transport, setTransport] = useState('idle');
+  const [streamNotice, setStreamNotice] = useState('');
 
   const loadOrder = useCallback(async () => {
     try {
@@ -60,48 +63,57 @@ export default function OrderTracker({ orderId, socket, role, onClose, onOrderUp
   }, [loadOrder]);
 
   useEffect(() => {
-    if (!socket || !orderId) return undefined;
+    if (!orderId) return undefined;
 
-    const joinRoom = () => socket.emit('order:join', { orderId });
-    joinRoom();
-
-    const onStatus = (payload) => {
-      if (payload.orderId === orderId) loadOrder();
-    };
-    const onLocation = (payload) => {
-      if (payload.orderId === orderId) {
-        setLiveCoords({
-          latitude: payload.latitude,
-          longitude: payload.longitude,
-          recordedAt: payload.recordedAt,
-        });
-      }
-    };
-    const onEta = (payload) => {
-      if (payload.orderId === orderId) {
-        setOrder((prev) => (prev ? { ...prev, eta: payload.eta } : prev));
-      }
-    };
-    const onPayment = (payload) => {
-      if (payload.orderId === orderId) loadOrder();
-    };
-
-    socket.on('connect', joinRoom);
-    socket.on('order:status_updated', onStatus);
-    socket.on('dispatch:assigned', onStatus);
-    socket.on('order:rider_location', onLocation);
-    socket.on('order:eta_updated', onEta);
-    socket.on('payment:updated', onPayment);
-
-    return () => {
-      socket.emit('order:leave', { orderId });
-      socket.off('connect', joinRoom);
-      socket.off('order:status_updated', onStatus);
-      socket.off('dispatch:assigned', onStatus);
-      socket.off('order:rider_location', onLocation);
-      socket.off('order:eta_updated', onEta);
-      socket.off('payment:updated', onPayment);
-    };
+    return createOrderTrackingController({
+      orderId,
+      socket,
+      getUrl: () => `${getApiBase()}/api/orders/${orderId}/track`,
+      getToken,
+      onTransportChange: (next) => {
+        setTransport(next);
+        if (next === 'sse-error') {
+          setStreamNotice('Live updates paused — refresh to retry.');
+        } else if (next === 'socket' || next === 'sse') {
+          setStreamNotice('');
+        }
+      },
+      onError: () => {
+        // Intentionally avoid exposing raw server error details or credentials in UI
+      },
+      onEvent: (eventName, payload) => {
+        if (eventName === 'order:rider_location') {
+          setLiveCoords({
+            latitude: payload.latitude,
+            longitude: payload.longitude,
+            recordedAt: payload.recordedAt,
+          });
+          return;
+        }
+        if (eventName === 'order:eta_updated') {
+          setOrder((prev) => (prev ? { ...prev, eta: payload.eta } : prev));
+          return;
+        }
+        if (eventName === 'snapshot') {
+          if (payload?.riderLocation) {
+            setLiveCoords(payload.riderLocation);
+          }
+          setOrder((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  status: payload?.status ?? prev.status,
+                  payment_status: payload?.paymentStatus ?? prev.payment_status,
+                  eta: payload?.eta ?? prev.eta,
+                }
+              : prev
+          );
+          return;
+        }
+        // order:status_updated, dispatch:assigned, payment:updated, transport:recovered
+        loadOrder();
+      },
+    });
   }, [socket, orderId, loadOrder]);
 
   const handleSimulatePay = async (outcome = 'captured') => {
@@ -149,6 +161,10 @@ export default function OrderTracker({ orderId, socket, role, onClose, onOrderUp
           <h3 className="section-title">Order {order.order_number}</h3>
           <p className="muted small">
             {order.restaurant_name} · Placed {new Date(order.created_at).toLocaleString()}
+            {transport === 'socket' ? ' · Live via Socket.IO' : ''}
+            {transport === 'sse' ? ' · Live via SSE fallback' : ''}
+            {transport === 'sse-connecting' ? ' · Reconnecting via SSE…' : ''}
+            {transport === 'sse-error' ? ' · Live updates paused — refresh to retry' : ''}
           </p>
         </div>
         <div className="chip-row">
@@ -170,6 +186,7 @@ export default function OrderTracker({ orderId, socket, role, onClose, onOrderUp
       </div>
 
       {error && <div className="alert alert-error">{error}</div>}
+      {streamNotice && <div className="alert alert-info">{streamNotice}</div>}
       {actionMsg && <div className="alert alert-success">{actionMsg}</div>}
       {order.status === 'CANCELLED' && order.cancelled_reason && (
         <div className="alert alert-info">Cancellation reason: {order.cancelled_reason}</div>
