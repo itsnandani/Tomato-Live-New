@@ -300,6 +300,9 @@ export default function CustomerDashboard({ activeTab, setActiveTab, socket }) {
               </h2>
               <div className="chip-row" style={{ alignItems: 'center' }}>
                 <input
+                  id="restaurant-search"
+                  name="search"
+                  aria-label="Search restaurants"
                   className="input"
                   style={{ width: 220 }}
                   placeholder="Search restaurants..."
@@ -307,6 +310,8 @@ export default function CustomerDashboard({ activeTab, setActiveTab, socket }) {
                   onChange={(e) => setSearch(e.target.value)}
                 />
                 <select
+                  id="restaurant-cuisine-filter"
+                  name="cuisine"
                   className="select"
                   style={{ width: 'auto' }}
                   aria-label="Filter restaurants by cuisine"
@@ -320,8 +325,10 @@ export default function CustomerDashboard({ activeTab, setActiveTab, socket }) {
                     </option>
                   ))}
                 </select>
-                <label className="toggle-pill">
+                <label className="toggle-pill" htmlFor="restaurant-open-only">
                   <input
+                    id="restaurant-open-only"
+                    name="onlyOpen"
                     type="checkbox"
                     checked={onlyOpen}
                     onChange={(e) => setOnlyOpen(e.target.checked)}
@@ -509,8 +516,11 @@ export default function CustomerDashboard({ activeTab, setActiveTab, socket }) {
               </div>
 
               <div className="field">
-                <label>Delivery Address</label>
+                <label htmlFor="checkout-delivery-address">Delivery Address</label>
                 <input
+                  id="checkout-delivery-address"
+                  name="deliveryAddress"
+                  autoComplete="street-address"
                   className="input"
                   required
                   value={deliveryAddress}
@@ -520,8 +530,10 @@ export default function CustomerDashboard({ activeTab, setActiveTab, socket }) {
               </div>
               <div className="form-row">
                 <div className="field">
-                  <label>Lat</label>
+                  <label htmlFor="checkout-delivery-lat">Lat</label>
                   <input
+                    id="checkout-delivery-lat"
+                    name="deliveryLat"
                     className="input"
                     type="number"
                     step="any"
@@ -534,8 +546,10 @@ export default function CustomerDashboard({ activeTab, setActiveTab, socket }) {
                   />
                 </div>
                 <div className="field">
-                  <label>Lng</label>
+                  <label htmlFor="checkout-delivery-lng">Lng</label>
                   <input
+                    id="checkout-delivery-lng"
+                    name="deliveryLng"
                     className="input"
                     type="number"
                     step="any"
@@ -581,8 +595,10 @@ export default function CustomerDashboard({ activeTab, setActiveTab, socket }) {
                 </div>
               )}
               <div className="field">
-                <label>Instructions (optional)</label>
+                <label htmlFor="checkout-instructions">Instructions (optional)</label>
                 <input
+                  id="checkout-instructions"
+                  name="instructions"
                   className="input"
                   value={instructions}
                   onChange={(e) => setInstructions(e.target.value)}

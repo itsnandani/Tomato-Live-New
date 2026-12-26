@@ -85,12 +85,15 @@ export default function CustomerProfile() {
 
         <form onSubmit={handleSave}>
           <div className="field">
-            <label>Email</label>
-            <input className="input" value={profile?.email || ''} disabled />
+            <label htmlFor="profile-email">Email</label>
+            <input id="profile-email" name="email" className="input" value={profile?.email || ''} disabled />
           </div>
           <div className="field">
-            <label>Full Name</label>
+            <label htmlFor="profile-full-name">Full Name</label>
             <input
+              id="profile-full-name"
+              name="fullName"
+              autoComplete="name"
               className="input"
               required
               minLength={2}
@@ -99,8 +102,11 @@ export default function CustomerProfile() {
             />
           </div>
           <div className="field">
-            <label>Phone</label>
+            <label htmlFor="profile-phone">Phone</label>
             <input
+              id="profile-phone"
+              name="phone"
+              autoComplete="tel"
               className="input"
               value={form.phone}
               onChange={(e) => setForm({ ...form, phone: e.target.value })}
@@ -108,8 +114,11 @@ export default function CustomerProfile() {
             />
           </div>
           <div className="field">
-            <label>Default Delivery Address</label>
+            <label htmlFor="profile-default-address">Default Delivery Address</label>
             <input
+              id="profile-default-address"
+              name="defaultAddress"
+              autoComplete="street-address"
               className="input"
               value={form.defaultAddress}
               onChange={(e) => setForm({ ...form, defaultAddress: e.target.value })}
@@ -118,8 +127,10 @@ export default function CustomerProfile() {
           </div>
           <div className="form-row">
             <div className="field">
-              <label>Latitude</label>
+              <label htmlFor="profile-latitude">Latitude</label>
               <input
+                id="profile-latitude"
+                name="latitude"
                 className="input"
                 type="number"
                 step="any"
@@ -130,8 +141,10 @@ export default function CustomerProfile() {
               />
             </div>
             <div className="field">
-              <label>Longitude</label>
+              <label htmlFor="profile-longitude">Longitude</label>
               <input
+                id="profile-longitude"
+                name="longitude"
                 className="input"
                 type="number"
                 step="any"

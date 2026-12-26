@@ -57,6 +57,9 @@ export default function SupportChat({ orders = [] }) {
         </div>
         {orders.length > 0 && (
           <select
+            id="support-order-select"
+            name="orderId"
+            aria-label="Select order for support"
             className="select"
             style={{ maxWidth: 260 }}
             value={selectedOrderId}
@@ -91,6 +94,9 @@ export default function SupportChat({ orders = [] }) {
 
       <form className="chat-form" onSubmit={sendMessage}>
         <input
+          id="support-message-input"
+          name="message"
+          aria-label="Support message"
           className="input"
           placeholder="e.g. Where is my order? Is it delayed?"
           value={input}

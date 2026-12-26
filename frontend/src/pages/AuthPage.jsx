@@ -161,8 +161,11 @@ export default function AuthPage() {
           <form onSubmit={handleSubmit}>
             {mode === 'register' && (
               <div className="field">
-                <label>Full Name</label>
+                <label htmlFor="auth-full-name">Full Name</label>
                 <input
+                  id="auth-full-name"
+                  name="fullName"
+                  autoComplete="name"
                   className="input"
                   required
                   value={form.fullName}
@@ -173,8 +176,11 @@ export default function AuthPage() {
             )}
 
             <div className="field">
-              <label>Email</label>
+              <label htmlFor="auth-email">Email</label>
               <input
+                id="auth-email"
+                name="email"
+                autoComplete="email"
                 className="input"
                 type="email"
                 required
@@ -185,8 +191,11 @@ export default function AuthPage() {
             </div>
 
             <div className="field">
-              <label>Password</label>
+              <label htmlFor="auth-password">Password</label>
               <input
+                id="auth-password"
+                name="password"
+                autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
                 className="input"
                 type="password"
                 required
@@ -199,8 +208,11 @@ export default function AuthPage() {
 
             {mode === 'register' && (
               <div className="field">
-                <label>Phone (optional)</label>
+                <label htmlFor="auth-phone">Phone (optional)</label>
                 <input
+                  id="auth-phone"
+                  name="phone"
+                  autoComplete="tel"
                   className="input"
                   value={form.phone}
                   onChange={(e) => update('phone', e.target.value)}
@@ -211,8 +223,11 @@ export default function AuthPage() {
 
             {mode === 'register' && role === 'customer' && (
               <div className="field">
-                <label>Default Delivery Address (optional)</label>
+                <label htmlFor="auth-default-address">Default Delivery Address (optional)</label>
                 <input
+                  id="auth-default-address"
+                  name="defaultAddress"
+                  autoComplete="street-address"
                   className="input"
                   value={form.defaultAddress}
                   onChange={(e) => update('defaultAddress', e.target.value)}
@@ -224,8 +239,10 @@ export default function AuthPage() {
             {mode === 'register' && role === 'restaurant' && (
               <>
                 <div className="field">
-                  <label>Restaurant Name</label>
+                  <label htmlFor="auth-restaurant-name">Restaurant Name</label>
                   <input
+                    id="auth-restaurant-name"
+                    name="restaurantName"
                     className="input"
                     required
                     value={form.restaurantName}
@@ -235,16 +252,20 @@ export default function AuthPage() {
                 </div>
                 <div className="form-row">
                   <div className="field">
-                    <label>Cuisine</label>
+                    <label htmlFor="auth-cuisine-type">Cuisine</label>
                     <input
+                      id="auth-cuisine-type"
+                      name="cuisineType"
                       className="input"
                       value={form.cuisineType}
                       onChange={(e) => update('cuisineType', e.target.value)}
                     />
                   </div>
                   <div className="field">
-                    <label>Prep Time (min)</label>
+                    <label htmlFor="auth-prep-time">Prep Time (min)</label>
                     <input
+                      id="auth-prep-time"
+                      name="prepTimeMinutes"
                       className="input"
                       type="number"
                       min="5"
@@ -255,8 +276,11 @@ export default function AuthPage() {
                   </div>
                 </div>
                 <div className="field">
-                  <label>Restaurant Address</label>
+                  <label htmlFor="auth-restaurant-address">Restaurant Address</label>
                   <input
+                    id="auth-restaurant-address"
+                    name="address"
+                    autoComplete="street-address"
                     className="input"
                     required
                     value={form.address}
@@ -270,8 +294,10 @@ export default function AuthPage() {
               <>
                 <div className="form-row">
                   <div className="field">
-                    <label>Latitude{role === 'customer' ? ' (optional)' : ''}</label>
+                    <label htmlFor="auth-latitude">Latitude{role === 'customer' ? ' (optional)' : ''}</label>
                     <input
+                      id="auth-latitude"
+                      name="latitude"
                       className="input"
                       type="number"
                       step="any"
@@ -284,8 +310,10 @@ export default function AuthPage() {
                     />
                   </div>
                   <div className="field">
-                    <label>Longitude{role === 'customer' ? ' (optional)' : ''}</label>
+                    <label htmlFor="auth-longitude">Longitude{role === 'customer' ? ' (optional)' : ''}</label>
                     <input
+                      id="auth-longitude"
+                      name="longitude"
                       className="input"
                       type="number"
                       step="any"
@@ -326,8 +354,10 @@ export default function AuthPage() {
             {mode === 'register' && role === 'rider' && (
               <div className="form-row">
                 <div className="field">
-                  <label>Vehicle Type</label>
+                  <label htmlFor="auth-vehicle-type">Vehicle Type</label>
                   <select
+                    id="auth-vehicle-type"
+                    name="vehicleType"
                     className="select"
                     value={form.vehicleType}
                     onChange={(e) => update('vehicleType', e.target.value)}
@@ -339,8 +369,10 @@ export default function AuthPage() {
                   </select>
                 </div>
                 <div className="field">
-                  <label>License Plate</label>
+                  <label htmlFor="auth-license-plate">License Plate</label>
                   <input
+                    id="auth-license-plate"
+                    name="licensePlate"
                     className="input"
                     value={form.licensePlate}
                     onChange={(e) => update('licensePlate', e.target.value)}
