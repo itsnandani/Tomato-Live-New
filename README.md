@@ -69,9 +69,16 @@ Tomato-Live-New/
 > See [DEPLOYMENT.md](DEPLOYMENT.md) for the complete free-tier deployment guide (Neon PostgreSQL + Upstash Redis + Render Free + Vercel Free).
 
 - **GitHub**: https://github.com/itsnandani/Tomato-Live-New
-- **Frontend (Vercel Free)**: *Pending manual Vercel connect & env config*
-- **Backend (Render Free)**: *Pending manual Render connect, Neon URL & Upstash Redis URL*
-- **Swagger UI**: *`<backend-url>/api-docs` once deployed*
+- **Frontend (Vercel)**: https://tomato-live-new.vercel.app/
+- **Backend (Render Free)**: https://tomato-live-backend-p141.onrender.com
+- **Swagger UI**: https://tomato-live-backend-p141.onrender.com/api-docs
+- **API Health**: https://tomato-live-backend-p141.onrender.com/health
+
+**Production stack & notes:**
+- **Database**: PostgreSQL hosted on **Neon**.
+- **Redis & Queues**: Redis hosted on **Upstash** (backing BullMQ dispatch queues/workers and token revocation).
+- **AI Support**: Uses **Gemini** via the OpenAI-compatible API (`AI_PROVIDER_BASE_URL` / `AI_MODEL`), grounded in live order data with deterministic INR formatting and safe database-backed fallback if the provider is unavailable.
+- **Payments**: Currently configured with the **`mock`** payment provider (`PAYMENT_PROVIDER=mock`) for demo/testing. Signed HMAC-SHA256 webhook verification, replay protection, and idempotency are implemented, but **no real payment processing** occurs.
 
 ---
 
