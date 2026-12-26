@@ -51,8 +51,11 @@ function startDispatchWorker() {
           return { markedOffline: offlineRiders.length };
         }
 
-        case 'expired-offer-sweep':
-          return dispatchService.sweepExpiredOffers();
+        case 'expired-offer-sweep': {
+          const expired = await dispatchService.sweepExpiredOffers();
+          const recovered = await dispatchService.sweepReadyOrdersForDispatch();
+          return { expiredCount: expired.length, recovered };
+        }
 
         default:
           logger.warn('Unknown dispatch job name', { name: job.name });

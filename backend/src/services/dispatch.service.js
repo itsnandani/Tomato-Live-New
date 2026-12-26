@@ -1,6 +1,5 @@
 const config = require('../config/env');
 const { query, withTransaction } = require('../config/db');
-const { haversineDistanceKm } = require('../utils/geo');
 const { badRequest, notFound, forbidden, conflict } = require('../utils/errors');
 const logger = require('../utils/logger');
 const { fetchOrderFull } = require('./order.service');
@@ -25,16 +24,41 @@ function configureDispatchHooks({ queue, socket }) {
 
 /**
  * Find the nearest eligible rider for a restaurant location, excluding riders
- * who already rejected or expired on this order.
+ * who already rejected, expired, or hold a pending offer on this order, and
+ * respecting both committed active_order_count and currently active pending offers.
+ * Uses DB-side Haversine ordering with LIMIT 1 and FOR UPDATE OF rd SKIP LOCKED
+ * so each concurrent dispatch locks ONLY the single chosen rider row instead of
+ * locking the entire eligible rider table.
  */
-async function findNearestEligibleRider(client, restaurantLat, restaurantLng, orderId) {
+async function findNearestEligibleRider(
+  client,
+  restaurantLat,
+  restaurantLng,
+  orderId,
+  excludedRiderIds = []
+) {
   const thresholdSeconds = config.dispatch.riderOfflineThresholdSeconds;
   const maxRadiusKm = config.dispatch.maxSearchRadiusKm;
+  const restLat = Number(restaurantLat);
+  const restLng = Number(restaurantLng);
 
   const ridersRes = await client.query(
     `SELECT rd.id, rd.user_id, rd.current_latitude, rd.current_longitude,
             rd.active_order_count, rd.max_active_orders, rd.vehicle_type,
-            rd.last_location_at, u.full_name
+            rd.last_location_at, u.full_name,
+            (
+              6371.0 * 2.0 * ASIN(
+                SQRT(
+                  LEAST(1.0,
+                    GREATEST(0.0,
+                      POWER(SIN(RADIANS(rd.current_latitude - $3::double precision) / 2.0), 2) +
+                      COS(RADIANS($3::double precision)) * COS(RADIANS(rd.current_latitude)) *
+                      POWER(SIN(RADIANS(rd.current_longitude - $4::double precision) / 2.0), 2)
+                    )
+                  )
+                )
+              )
+            ) AS distance_km
      FROM riders rd
      JOIN users u ON u.id = rd.user_id
      WHERE rd.is_online = TRUE
@@ -43,35 +67,47 @@ async function findNearestEligibleRider(client, restaurantLat, restaurantLng, or
        AND rd.current_latitude IS NOT NULL
        AND rd.current_longitude IS NOT NULL
        AND rd.last_location_at >= NOW() - make_interval(secs => $1)
+       AND NOT (rd.id = ANY($6::uuid[]))
        AND NOT EXISTS (
          SELECT 1 FROM dispatch_offers dof
          WHERE dof.order_id = $2
            AND dof.rider_id = rd.id
            AND dof.status IN ('REJECTED', 'EXPIRED', 'PENDING')
        )
+       AND (
+         rd.active_order_count + (
+           SELECT COUNT(*)::int FROM dispatch_offers po
+           WHERE po.rider_id = rd.id
+             AND po.status = 'PENDING'
+             AND po.expires_at > NOW()
+         )
+       ) < rd.max_active_orders
+       AND (
+         6371.0 * 2.0 * ASIN(
+           SQRT(
+             LEAST(1.0,
+               GREATEST(0.0,
+                 POWER(SIN(RADIANS(rd.current_latitude - $3::double precision) / 2.0), 2) +
+                 COS(RADIANS($3::double precision)) * COS(RADIANS(rd.current_latitude)) *
+                 POWER(SIN(RADIANS(rd.current_longitude - $4::double precision) / 2.0), 2)
+               )
+             )
+           )
+         )
+       ) <= $5::double precision
+     ORDER BY distance_km ASC, rd.active_order_count ASC, rd.id ASC
+     LIMIT 1
      FOR UPDATE OF rd SKIP LOCKED`,
-    [thresholdSeconds, orderId]
+    [thresholdSeconds, orderId, restLat, restLng, maxRadiusKm, excludedRiderIds]
   );
 
   if (ridersRes.rowCount === 0) return null;
 
-  const candidates = ridersRes.rows
-    .map((r) => ({
-      ...r,
-      distanceKm: haversineDistanceKm(
-        Number(restaurantLat),
-        Number(restaurantLng),
-        Number(r.current_latitude),
-        Number(r.current_longitude)
-      ),
-    }))
-    .filter((r) => r.distanceKm <= maxRadiusKm)
-    .sort((a, b) => {
-      if (a.distanceKm !== b.distanceKm) return a.distanceKm - b.distanceKm;
-      return a.active_order_count - b.active_order_count;
-    });
-
-  return candidates[0] || null;
+  const row = ridersRes.rows[0];
+  return {
+    ...row,
+    distanceKm: Number(Number(row.distance_km).toFixed(3)),
+  };
 }
 
 /**
@@ -135,12 +171,34 @@ async function dispatchOrder(orderId) {
       );
     }
 
-    const candidate = await findNearestEligibleRider(
-      client,
-      order.restaurant_latitude,
-      order.restaurant_longitude,
-      orderId
-    );
+    // Re-verify active pending-offer count AFTER acquiring the exclusive FOR UPDATE lock on rd.
+    // Closes the READ COMMITTED snapshot-to-LockRows race window where another transaction
+    // committed an offer just before our LockRows acquired the rider row.
+    const excludedRiderIds = [];
+    let candidate = null;
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      const picked = await findNearestEligibleRider(
+        client,
+        order.restaurant_latitude,
+        order.restaurant_longitude,
+        orderId,
+        excludedRiderIds
+      );
+      if (!picked) break;
+
+      const pendingCountRes = await client.query(
+        `SELECT COUNT(*)::int AS cnt FROM dispatch_offers
+         WHERE rider_id = $1
+           AND status = 'PENDING'
+           AND expires_at > NOW()`,
+        [picked.id]
+      );
+      if (picked.active_order_count + pendingCountRes.rows[0].cnt < picked.max_active_orders) {
+        candidate = picked;
+        break;
+      }
+      excludedRiderIds.push(picked.id);
+    }
 
     if (!candidate) {
       // No eligible rider right now — revert to READY_FOR_PICKUP so future retries can pick it up
@@ -279,10 +337,19 @@ async function acceptOffer(offerId, riderId, actorUserId) {
       throw notFound('Rider profile not found');
     }
     if (rider.active_order_count >= rider.max_active_orders) {
-      throw conflict(
-        `Rider capacity reached (${rider.active_order_count}/${rider.max_active_orders})`,
-        'RIDER_CAPACITY_EXCEEDED'
+      // Release the unusable pending offer atomically (commit CANCELLED) so the order
+      // is NOT blocked until the 30s TTL expires, then trigger immediate reassignment.
+      await client.query(
+        `UPDATE dispatch_offers SET status = 'CANCELLED', responded_at = NOW() WHERE id = $1`,
+        [offerId]
       );
+      return {
+        capacityExceeded: true,
+        offerId,
+        orderId: order.id,
+        activeOrderCount: rider.active_order_count,
+        maxActiveOrders: rider.max_active_orders,
+      };
     }
 
     // Commit assignment atomically
@@ -313,10 +380,26 @@ async function acceptOffer(offerId, riderId, actorUserId) {
     );
 
     const fullOrder = await fetchOrderFull(client, order.id);
-    return { offerId, order: fullOrder };
+    return { capacityExceeded: false, offerId, order: fullOrder };
   });
 
   await queueHooks.cancelOfferTimeout(offerId);
+
+  if (result.capacityExceeded) {
+    try {
+      await dispatchOrder(result.orderId);
+    } catch (err) {
+      logger.warn('Reassignment after capacity-exceeded offer release failed', {
+        offerId,
+        orderId: result.orderId,
+        error: err.message,
+      });
+    }
+    throw conflict(
+      `Rider capacity reached (${result.activeOrderCount}/${result.maxActiveOrders})`,
+      'RIDER_CAPACITY_EXCEEDED'
+    );
+  }
 
   socketHooks.emitToOrder(result.order.id, 'dispatch:assigned', {
     orderId: result.order.id,
@@ -473,6 +556,128 @@ async function sweepExpiredOffers() {
   return results;
 }
 
+async function hasAnyEligibleRider(thresholdSeconds) {
+  const riderCheck = await query(
+    `SELECT 1 FROM riders rd
+     JOIN users u ON u.id = rd.user_id
+     WHERE rd.is_online = TRUE
+       AND rd.is_available = TRUE
+       AND u.is_active = TRUE
+       AND rd.active_order_count < rd.max_active_orders
+       AND rd.current_latitude IS NOT NULL
+       AND rd.current_longitude IS NOT NULL
+       AND rd.last_location_at >= NOW() - make_interval(secs => $1)
+       AND (
+         rd.active_order_count + (
+           SELECT COUNT(*)::int FROM dispatch_offers po
+           WHERE po.rider_id = rd.id
+             AND po.status = 'PENDING'
+             AND po.expires_at > NOW()
+         )
+       ) < rd.max_active_orders
+     LIMIT 1`,
+    [thresholdSeconds]
+  );
+  return riderCheck.rowCount > 0;
+}
+
+/**
+ * Periodically recover unassigned READY_FOR_PICKUP orders (e.g. after a transient
+ * NO_RIDERS_AVAILABLE or capacity-exceeded offer release).
+ * Guards against hammering the DB when zero eligible riders exist, filters to orders
+ * that actually have an eligible rider within search radius (preventing head-of-line
+ * blocking across regions), caps batch size, and delegates to dispatchOrder so locking,
+ * uniqueness, and capacity invariants hold.
+ */
+async function sweepReadyOrdersForDispatch({ limit = 25, minAgeSeconds = 15 } = {}) {
+  const thresholdSeconds = config.dispatch.riderOfflineThresholdSeconds;
+  const maxRadiusKm = config.dispatch.maxSearchRadiusKm;
+  const safeLimit = Math.min(Math.max(1, Number(limit) || 25), 100);
+  const safeMinAge = Math.max(0, Number(minAgeSeconds) || 0);
+
+  // Fast exit when zero online/available riders have capacity (avoids churning orders/order_history)
+  if (!(await hasAnyEligibleRider(thresholdSeconds))) {
+    return { skipped: true, reason: 'NO_ELIGIBLE_RIDERS', attempted: 0, offersCreated: 0 };
+  }
+
+  const ordersRes = await query(
+    `SELECT o.id
+     FROM orders o
+     JOIN restaurants rest ON rest.id = o.restaurant_id
+     WHERE o.status = 'READY_FOR_PICKUP'
+       AND o.rider_id IS NULL
+       AND o.updated_at <= NOW() - make_interval(secs => $1)
+       AND NOT EXISTS (
+         SELECT 1 FROM dispatch_offers dof
+         WHERE dof.order_id = o.id AND dof.status = 'PENDING'
+       )
+       AND EXISTS (
+         SELECT 1 FROM riders rd
+         JOIN users u ON u.id = rd.user_id
+         WHERE rd.is_online = TRUE
+           AND rd.is_available = TRUE
+           AND u.is_active = TRUE
+           AND rd.active_order_count < rd.max_active_orders
+           AND rd.current_latitude IS NOT NULL
+           AND rd.current_longitude IS NOT NULL
+           AND rd.last_location_at >= NOW() - make_interval(secs => $2)
+           AND NOT EXISTS (
+             SELECT 1 FROM dispatch_offers ex
+             WHERE ex.order_id = o.id
+               AND ex.rider_id = rd.id
+               AND ex.status IN ('REJECTED', 'EXPIRED', 'PENDING')
+           )
+           AND (
+             rd.active_order_count + (
+               SELECT COUNT(*)::int FROM dispatch_offers po
+               WHERE po.rider_id = rd.id
+                 AND po.status = 'PENDING'
+                 AND po.expires_at > NOW()
+             )
+           ) < rd.max_active_orders
+           AND (
+             6371.0 * 2.0 * ASIN(
+               SQRT(
+                 LEAST(1.0,
+                   GREATEST(0.0,
+                     POWER(SIN(RADIANS(rd.current_latitude - rest.latitude) / 2.0), 2) +
+                     COS(RADIANS(rest.latitude)) * COS(RADIANS(rd.current_latitude)) *
+                     POWER(SIN(RADIANS(rd.current_longitude - rest.longitude) / 2.0), 2)
+                   )
+                 )
+               )
+             )
+           ) <= $3::double precision
+       )
+     ORDER BY o.updated_at ASC
+     LIMIT $4`,
+    [safeMinAge, thresholdSeconds, maxRadiusKm, safeLimit]
+  );
+
+  let offersCreated = 0;
+  const outcomes = [];
+  for (const row of ordersRes.rows) {
+    const outcome = await dispatchOrder(row.id);
+    if (outcome.status === 'OFFER_CREATED') {
+      offersCreated += 1;
+    }
+    outcomes.push({ orderId: row.id, status: outcome.status });
+    if (outcome.status === 'NO_RIDERS_AVAILABLE') {
+      // Stop only when global fleet capacity is exhausted (don't starve another region)
+      if (!(await hasAnyEligibleRider(thresholdSeconds))) {
+        break;
+      }
+    }
+  }
+
+  return {
+    skipped: false,
+    attempted: outcomes.length,
+    offersCreated,
+    outcomes,
+  };
+}
+
 module.exports = {
   configureDispatchHooks,
   dispatchOrder,
@@ -482,4 +687,5 @@ module.exports = {
   listPendingOffersForRider,
   listOffersForOrder,
   sweepExpiredOffers,
+  sweepReadyOrdersForDispatch,
 };

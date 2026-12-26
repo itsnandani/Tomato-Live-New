@@ -2,28 +2,50 @@
  * Real Redis + BullMQ Infrastructure Integration Test Suite
  * Strictly non-destructive: uses isolated test keys/queue and cleans up ONLY its own test artifacts.
  */
+const { execFileSync } = require('child_process');
 const { Queue, Worker, QueueEvents } = require('bullmq');
 const IORedis = require('ioredis');
 const config = require('../src/config/env');
 const { QUEUE_NAME } = require('../src/queues/dispatch.queue');
 
+function probeRedisSync(redisUrl) {
+  if (!config.redis.enabled) return false;
+  try {
+    const parsed = new URL(redisUrl);
+    if (!['localhost', '127.0.0.1', '::1'].includes(parsed.hostname)) {
+      return false;
+    }
+    const host = parsed.hostname;
+    const port = Number(parsed.port || 6379);
+    const script =
+      "const net=require('net');" +
+      `const s=net.connect({host:${JSON.stringify(host)},port:${port}});` +
+      "const done=(ok)=>{s.destroy();process.exit(ok?0:1);};" +
+      "s.setTimeout(500,()=>done(false));" +
+      "s.on('connect',()=>done(true));" +
+      "s.on('error',()=>done(false));";
+    execFileSync(process.execPath, ['-e', script], { stdio: 'ignore', timeout: 1500 });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const redisReachable = probeRedisSync(config.redis.url);
 let redis = null;
-let redisReachable = false;
 
 beforeAll(async () => {
+  if (!redisReachable) {
+    console.warn('Local Redis unavailable — skipping Redis & BullMQ suite via test.skip.');
+    return;
+  }
   redis = new IORedis(config.redis.url, {
     maxRetriesPerRequest: 1,
     lazyConnect: true,
     retryStrategy: () => null,
   });
   redis.on('error', () => {});
-  try {
-    await redis.connect();
-    const pong = await redis.ping();
-    redisReachable = pong === 'PONG';
-  } catch {
-    redisReachable = false;
-  }
+  await redis.connect();
 });
 
 afterAll(async () => {
@@ -36,18 +58,8 @@ afterAll(async () => {
   }
 });
 
-const itRedis = (name, fn, timeout = 15000) =>
-  test(
-    name,
-    async () => {
-      if (!redisReachable) {
-        console.warn(`Redis unavailable — skipping: ${name}`);
-        return;
-      }
-      await fn();
-    },
-    timeout
-  );
+// Genuinely mark tests as skipped in Jest when local Redis is unavailable (no early-return passes).
+const itRedis = redisReachable ? test : test.skip;
 
 describe('Redis & BullMQ Infrastructure', () => {
   itRedis('1. connects to Redis and receives PONG', async () => {

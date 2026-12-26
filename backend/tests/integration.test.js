@@ -60,6 +60,12 @@ afterAll(async () => {
       .send({ isOpen: false })
       .catch(() => {});
   }
+  if (dbAvailable && (ctx.riderAId || ctx.riderBId)) {
+    const ids = [ctx.riderAId, ctx.riderBId].filter(Boolean);
+    await db
+      .query(`UPDATE riders SET is_online = FALSE, is_available = FALSE WHERE id = ANY($1::uuid[])`, [ids])
+      .catch(() => {});
+  }
   await socketManager.closeSocketServer();
   if (server) {
     await new Promise((resolve) => server.close(resolve));
