@@ -5,7 +5,7 @@
 ```text
 React + Vite Frontend (Customer / Restaurant / Rider)
         │  REST (HTTPS/JSON + JWT + Idempotency-Key)
-        │  WebSocket (Socket.IO + JWT handshake)
+        │  WebSocket (Socket.IO + JWT handshake) + authenticated SSE fallback (GET /api/orders/:id/track)
         ▼
 Express.js API & Socket.IO Server (backend/src)
         ├── Auth & RBAC Middleware (JWT + bcryptjs)
@@ -121,10 +121,14 @@ Customer calls POST /api/support/ask (or /api/support/chat) with JWT
    - `crypto.timingSafeEqual` verifies HMAC-SHA256 signatures (supporting evaluator `X-Signature: t=<unix>,v1=<hex>`, `sha256=`, Stripe `v0`/multi-`v1`, and raw hex).
    - Replay window (`±300s`), provider binding, exact INR major/minor amount cross-checks, and `UNIQUE(provider, event_id)` with `payload_hash` conflict detection (`409 WEBHOOK_EVENT_CONFLICT`) protect payment consistency.
    - Metadata sanitizer recursively strips `cardNumber`, `cvv`, `cvc`, `pan`, `expiry`, `token`, `secret`, `password`, and related sensitive keys (depth-limited).
-5. **Socket.IO & SSE Authorization**:
-   - JWT verified in `io.use(...)` handshake middleware and on `GET /api/orders/:id/track`.
+5. **Socket.IO & SSE Authorization + Frontend Fallback**:
+   - JWT verified in `io.use(...)` handshake middleware and on `GET /api/orders/:id/track` (`Authorization: Bearer <token>` only — no query-string token leakage).
    - `order:join` and SSE check DB ownership (`customer_id`, `restaurant_id`, `rider_id`, or `admin`).
    - Both channels share `emitToOrder` fan-out via `orderStream.js` with `.unref()` heartbeats and idempotent disconnect cleanup.
+   - Frontend tracking (`OrderTracker.jsx` + `orderTracking.js`) keeps Socket.IO as primary and automatically opens an authenticated `fetch()` + `ReadableStream` SSE fallback on missing socket, `disconnect`, or `connect_error`.
+   - `dispatchEvent()` enforces strict `orderId` validation for both Socket.IO and SSE server events (rejecting `null`, non-objects, arrays, non-string/empty/missing `orderId`, and mismatched `orderId`); the internal `transport:recovered` reconciliation signal bypasses server payload validation.
+   - Transient disconnects and non-fatal HTTP errors retry with exponential backoff (`1s → 2s → 4s → 8s → max 15s`); fatal `401`, `403`, and `404` responses stop retrying immediately, transition transport state to `sse-error`, suppress repeated reopen on `disconnect`, and display a static user-facing pause notice (`Live updates paused — refresh to retry.`) without exposing raw responses or JWTs.
+   - When Socket.IO reconnects, SSE aborts cleanly, rooms rejoin, and `transport:recovered` triggers reconciliation via `GET /api/orders/:id`. A 4-second bounded deduplicator suppresses overlapping handoff frames.
 6. **AI Customer Support Safety**:
    - Ownership-scoped DB lookups ensure customers can only inspect their own orders.
    - External LLM receives only verified DB context (including `INR` / `₹` formatted totals and authoritative `minutesOverdue`) with currency sanitization and contradictory-delay rejection, falling back cleanly to deterministic grounded responses if unavailable.
@@ -136,7 +140,7 @@ Customer calls POST /api/support/ask (or /api/support/chat) with JWT
 - **Horizontal scaling requirements:**
   - **Shared rate limiting:** `express-rate-limit` currently uses an in-memory store (counters reset on restart and are not shared across instances). Multi-instance production requires a shared Redis store.
   - **Realtime fan-out:** Socket.IO and the in-process `orderStream.js` SSE hub operate per Node process. Multiple backend instances require `@socket.io/redis-adapter` and Redis pub/sub for SSE fan-out.
-  - **Database connection pooling:** Free-tier Neon uses direct connections with `PG_POOL_MAX=10` on Render. Higher concurrency requires connection pooling (e.g., PgBouncer / Neon pooled endpoint), read replicas for browse/analytics queries, and periodic partitioning/archival of `rider_locations` and `order_history`.
+  - **Database connection pooling:** Code defaults `PG_POOL_MAX` to `20` (`backend/src/config/env.js`). Higher concurrency requires connection pooling (e.g., PgBouncer / Neon pooled endpoint), read replicas for browse/analytics queries, and periodic partitioning/archival of `rider_locations` and `order_history`.
   - **Redis capacity & command budgets:** Upstash free-tier command quotas motivated `DISPATCH_SWEEP_INTERVAL_MS=60000`. Higher scale needs a dedicated Redis tier sized for BullMQ jobs, pub/sub, rate limits, token revocation, and GPS cache.
   - **Worker isolation & concurrency:** Currently the BullMQ worker runs in-process with the Express HTTP server (`concurrency: 5`). Production scale should separate stateless API pods from dedicated worker processes with autoscaling on queue depth.
   - **Observability & monitoring:** Logs are structured JSON to stdout. Production operations should add centralized log aggregation, Prometheus/OpenTelemetry metrics (latency, dispatch time, queue depth, failed-job alerts), uptime checks, and dead-letter alerting.
@@ -157,6 +161,7 @@ Customer calls POST /api/support/ask (or /api/support/chat) with JWT
 | POST | `/api/auth/register/rider` | Public | Register rider |
 | POST | `/api/auth/login` | Public | JWT login |
 | GET | `/api/auth/me` | JWT | Current user profile |
+| POST | `/api/auth/logout` | JWT | Revoke token (when Redis available) |
 | GET | `/api/restaurants` | Public | Browse restaurants |
 | GET | `/api/restaurants/:id` | Public | Restaurant detail, menu & `maxDeliveryRadiusKm` |
 | GET/PATCH | `/api/restaurants/me/profile`, `/me/status` | Restaurant | Self profile & open toggle |

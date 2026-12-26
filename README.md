@@ -8,14 +8,14 @@ A completely fresh, independent full-stack food delivery platform built from scr
 
 ## Features Implemented
 
-- **M1 — Authentication & RBAC**: Customer, Restaurant, and Rider registration & login, bcrypt password hashing, JWT authentication, Zod validation, role-based access control.
+- **M1 — Authentication & RBAC**: Customer, Restaurant, Rider, and Admin role support (`002_add_admin_role.sql`; public signup cannot create `admin`), bcrypt password hashing, JWT authentication, Zod validation, role-based access control.
 - **M2 — Order Management**: Server-side total calculation, menu price snapshots, `Idempotency-Key` duplicate prevention (with payload-hash mismatch `409 Conflict`), strict state machine transitions per role, ownership enforcement, full audit history (`order_history`).
 - **M3 — Rider Location**: GPS coordinate validation, PostgreSQL time-series trail (`rider_locations`), latest-coord denormalization on `riders`, Redis TTL caching (60s), and offline detection sweep after 60 seconds of inactivity.
 - **M4 — Dispatch Engine**: Haversine nearest-rider selection, capacity enforcement (`active_order_count < max_active_orders`), partial unique index guaranteeing at most one `PENDING` offer per order, 30-second offer TTL, transactional accept/reject (`SELECT ... FOR UPDATE`), timeout expiry, automatic reassignment, and BullMQ background workers.
-- **M5 — Live Tracking (Socket.IO)**: JWT-authenticated Socket.IO handshake, strict DB-verified `order:<id>` room authorization, live rider GPS broadcasts, order status pushes, payment update events, and dynamic Haversine ETA updates.
+- **M5 — Live Tracking (Socket.IO + SSE Fallback)**: JWT-authenticated Socket.IO primary tracking (`order:<id>` room authorization, live rider GPS, status, payment, and dynamic Haversine ETA updates) with automatic authenticated `fetch`-based SSE fallback (`GET /api/orders/:id/track`, strict `Authorization: Bearer` header, strict `orderId` validation, event deduplication, exponential backoff, and non-retrying `sse-error` pause handling on fatal `401`/`403`/`404` responses).
 - **M6 — Payments & Webhooks**: Provider-independent payment records (never stores card numbers, CVV, expiry, or PANs), raw-body HMAC-SHA256 webhook verification (`crypto.timingSafeEqual`), idempotent `webhook_events` deduplication (`UNIQUE(provider, event_id)`), safe state transitions, and dev-only mock webhook simulation.
 - **M7 — AI Customer Support**: Queries the real PostgreSQL database strictly scoped to the authenticated customer, classifies delays (`ON_TIME`, `SLIGHT_DELAY`, `MODERATE_DELAY`, `SEVERE_DELAY`), integrates with any OpenAI-compatible provider via env vars, and falls back deterministically to grounded DB answers when no API key is set.
-- **Swagger / OpenAPI**: Interactive documentation served at `/api-docs` (raw JSON at `/api-docs.json`).
+- **Swagger / OpenAPI**: Interactive documentation served at `/api-docs` and `/docs` (raw OpenAPI JSON at `/api-docs.json` and `/docs.json`).
 - **Frontend (React + Vite)**: Responsive Customer, Restaurant, and Rider dashboards wired to live backend APIs and Socket.IO.
 
 ---
@@ -41,16 +41,18 @@ Tomato-Live-New/
 │   │   ├── workers/         # BullMQ dispatch worker & sweep jobs
 │   │   ├── app.js           # Express app assembly
 │   │   └── server.js        # HTTP + Socket.IO + Redis + Worker bootstrap
+│   ├── scripts/
+│   │   └── simulate-dispatch.js # Reproducible G2 200-order / 100-rider simulator
 │   ├── tests/               # Unit + end-to-end integration tests
 │   ├── .env.example
 │   └── package.json
 ├── frontend/
 │   ├── src/
-│   │   ├── components/      # Navbar, OrderTracker, SupportChat
+│   │   ├── components/      # Navbar, OrderTracker, SupportChat, CustomerProfile
 │   │   ├── context/         # AuthContext
 │   │   ├── hooks/           # useSocket
 │   │   ├── pages/           # AuthPage, Customer, Restaurant, Rider Dashboards
-│   │   ├── services/        # api.js, socket.js
+│   │   ├── services/        # api.js, socket.js, cuisineMedia.js, deliveryGeo.js, riderHeartbeat.js, riderOffers.js, orderTracking.js
 │   │   ├── App.jsx
 │   │   ├── main.jsx
 │   │   └── styles.css
@@ -72,7 +74,7 @@ Tomato-Live-New/
 - **GitHub**: https://github.com/itsnandani/Tomato-Live-New
 - **Frontend (Vercel)**: https://tomato-live-new.vercel.app/
 - **Backend (Render Free)**: https://tomato-live-backend-p141.onrender.com
-- **Swagger UI**: https://tomato-live-backend-p141.onrender.com/api-docs
+- **Swagger UI**: https://tomato-live-backend-p141.onrender.com/api-docs (alias: `/docs`; raw JSON: `/api-docs.json`, `/docs.json`)
 - **API Health**: https://tomato-live-backend-p141.onrender.com/health
 
 **Production stack & notes:**
@@ -144,17 +146,17 @@ Unit tests (`orderState`, `geo`, `crypto-payment`, `support`, `simulate-dispatch
 Integration tests execute automatically when `DATABASE_URL` points to a running `tomato_live_new` PostgreSQL instance.
 
 ### Latest Verified Test Results
-- **Main backend Jest suite** (`npm test`, local PostgreSQL 18; local Redis stopped):
-  - **Test suites:** `16 passed`, `1 skipped`, `0 failed` (`17` total)
-  - **Tests:** `138 passed`, `5 skipped`, `0 failed` (`143` total)
-  - **Skipped tests:** `backend/tests/redis-bullmq.test.js` (`5` tests genuinely skipped via `test.skip` when local Redis on `localhost:6379` is stopped — **not** counted as passed in the main suite run).
-- **Redis/BullMQ integration suite** (`npm test -- tests/redis-bullmq.test.js`, executed separately against local WSL Redis on `127.0.0.1:6379`):
+- **Main backend Jest run** (`npm test`, local PostgreSQL 18; local Redis stopped):
+  - **Test suites:** `17 passed`, `1 skipped`, `0 failed` (`18` total)
+  - **Tests:** `140 passed`, `5 skipped`, `0 failed` (`145` total)
+  - **Skipped tests:** `backend/tests/redis-bullmq.test.js` (`5` tests genuinely skipped via `test.skip` when local Redis on `localhost:6379` is stopped — **not** counted as passed in the main run).
+- **Separate Redis/BullMQ integration run** (`npm test -- tests/redis-bullmq.test.js`, executed separately against local WSL Redis on `127.0.0.1:6379`):
   - **Test suites:** `1 passed`, `0 failed` (`1` total)
   - **Tests:** `5 passed`, `0 failed`, `0 skipped` (`5` total)
-- **Combined across both runs:** `143 passed`, `5 skipped`, `0 failed` (`148` total test executions). All 17 unique test suites passed across the two runs; the main run had 1 skipped suite.
+- **Combined across both runs:** `145 passed`, `5 skipped`, `0 failed` (`150` test executions across the two runs). All 18 unique test suites passed across the main run and separate Redis/BullMQ run; the main run had 1 skipped suite.
 - **Frontend production build** (`cd frontend && npm run build`):
-  - **PASS** (`vite build`, `82` modules transformed, `907ms`). Note: `frontend/package.json` currently has no `lint` or component test runner configured.
-- **Local G2 dispatch simulation** (`npm run simulate:dispatch -- --in-process`):
+  - **PASS** (`vite build`, `83` modules transformed). Note: `frontend/package.json` currently has no `lint` or component test runner configured.
+- **Local G2 dispatch simulation** (`npm run simulate:dispatch -- --in-process`, earlier pre-`2efc3d3` run — not rerun on `4074898`):
   - `200/200` orders assigned across `100` riders in `11.65s` total (`0` double assignments, `0` capacity violations, `6` transient `RIDER_CAPACITY_EXCEEDED` conflicts released & reassigned). Validates local correctness/latency only — **not** 50,000 orders/day production capacity.
 
 ---
