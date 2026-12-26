@@ -801,6 +801,90 @@ const swaggerSpec = {
         },
       },
     },
+    '/api/admin/stats': {
+      get: {
+        tags: ['Admin'],
+        summary: 'Get platform-wide order, customer, restaurant, and rider statistics (admin only)',
+        security: [{ bearerAuth: [] }],
+        responses: {
+          200: { description: 'Platform aggregate statistics' },
+          401: { description: 'Missing or invalid JWT' },
+          403: { description: 'Forbidden — admin role required' },
+        },
+      },
+    },
+    '/api/admin/orders': {
+      get: {
+        tags: ['Admin'],
+        summary: 'List, search, and filter all platform orders (admin only)',
+        security: [{ bearerAuth: [] }],
+        parameters: [
+          { in: 'query', name: 'q', schema: { type: 'string' } },
+          { in: 'query', name: 'status', schema: { type: 'string' } },
+          { in: 'query', name: 'limit', schema: { type: 'integer', default: 25 } },
+          { in: 'query', name: 'offset', schema: { type: 'integer', default: 0 } },
+        ],
+        responses: {
+          200: { description: 'Paginated orders list' },
+          401: { description: 'Missing or invalid JWT' },
+          403: { description: 'Forbidden — admin role required' },
+        },
+      },
+    },
+    '/api/admin/customers': {
+      get: {
+        tags: ['Admin'],
+        summary: 'List and search customers with masked emails and no sensitive PII (admin only)',
+        security: [{ bearerAuth: [] }],
+        parameters: [
+          { in: 'query', name: 'q', schema: { type: 'string' } },
+          { in: 'query', name: 'limit', schema: { type: 'integer', default: 25 } },
+          { in: 'query', name: 'offset', schema: { type: 'integer', default: 0 } },
+        ],
+        responses: {
+          200: { description: 'Paginated customers list (emails masked)' },
+          401: { description: 'Missing or invalid JWT' },
+          403: { description: 'Forbidden — admin role required' },
+        },
+      },
+    },
+    '/api/admin/restaurants': {
+      get: {
+        tags: ['Admin'],
+        summary: 'List, search, and filter restaurants (admin only)',
+        security: [{ bearerAuth: [] }],
+        parameters: [
+          { in: 'query', name: 'q', schema: { type: 'string' } },
+          { in: 'query', name: 'isOpen', schema: { type: 'string', enum: ['true', 'false'] } },
+          { in: 'query', name: 'limit', schema: { type: 'integer', default: 25 } },
+          { in: 'query', name: 'offset', schema: { type: 'integer', default: 0 } },
+        ],
+        responses: {
+          200: { description: 'Paginated restaurants list' },
+          401: { description: 'Missing or invalid JWT' },
+          403: { description: 'Forbidden — admin role required' },
+        },
+      },
+    },
+    '/api/admin/riders': {
+      get: {
+        tags: ['Admin'],
+        summary: 'List, search, and filter riders without exact GPS coordinates or credentials (admin only)',
+        security: [{ bearerAuth: [] }],
+        parameters: [
+          { in: 'query', name: 'q', schema: { type: 'string' } },
+          { in: 'query', name: 'isAvailable', schema: { type: 'string', enum: ['true', 'false'] } },
+          { in: 'query', name: 'onlineOnly', schema: { type: 'string', enum: ['true', 'false'] } },
+          { in: 'query', name: 'limit', schema: { type: 'integer', default: 25 } },
+          { in: 'query', name: 'offset', schema: { type: 'integer', default: 0 } },
+        ],
+        responses: {
+          200: { description: 'Paginated riders list' },
+          401: { description: 'Missing or invalid JWT' },
+          403: { description: 'Forbidden — admin role required' },
+        },
+      },
+    },
   },
 };
 

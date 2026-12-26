@@ -6,6 +6,7 @@ import AuthPage from './pages/AuthPage';
 import CustomerDashboard from './pages/CustomerDashboard';
 import RestaurantDashboard from './pages/RestaurantDashboard';
 import RiderDashboard from './pages/RiderDashboard';
+import AdminDashboard from './pages/AdminDashboard';
 
 const TABS_BY_ROLE = {
   customer: [
@@ -20,6 +21,13 @@ const TABS_BY_ROLE = {
     { id: 'profile', label: 'Restaurant Profile' },
   ],
   rider: [{ id: 'rider', label: 'Deliveries & Offers' }],
+  admin: [
+    { id: 'overview', label: 'Overview' },
+    { id: 'orders', label: 'Orders' },
+    { id: 'customers', label: 'Customers' },
+    { id: 'restaurants', label: 'Restaurants' },
+    { id: 'riders', label: 'Riders' },
+  ],
 };
 
 function AppContent() {
@@ -61,6 +69,9 @@ function AppContent() {
           <RestaurantDashboard activeTab={activeTab} socket={socket} />
         )}
         {user.role === 'rider' && <RiderDashboard socket={socket} />}
+        {user.role === 'admin' && (
+          <AdminDashboard activeTab={activeTab} setActiveTab={setActiveTab} socket={socket} />
+        )}
       </main>
     </div>
   );

@@ -20,6 +20,7 @@ const dispatchRoutes = require('./routes/dispatch.routes');
 const paymentRoutes = require('./routes/payment.routes');
 const supportRoutes = require('./routes/support.routes');
 const evalRoutes = require('./routes/eval.routes');
+const adminRoutes = require('./routes/admin.routes');
 
 const app = express();
 
@@ -112,6 +113,7 @@ app.use('/api/dispatch', dispatchRoutes);
 app.use('/api/payments', paymentRoutes);
 app.use('/api/support', supportRoutes);
 app.use('/api/eval', evalRoutes);
+app.use('/api/admin', adminRoutes);
 
 app.get('/', (_req, res) => {
   res.json({
