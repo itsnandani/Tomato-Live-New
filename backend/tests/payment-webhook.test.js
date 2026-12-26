@@ -644,8 +644,25 @@ describe('Phase 2 Task 2 — Payment Webhook Contract & Security', () => {
     expect(stripeRes.body.data.processed).toBe(true);
     expect(stripeRes.body.data.orderPaymentStatus).toBe('PAID');
 
-    // Razorpay payment + x-razorpay-signature
-    const rzpOrder = await createOrderWithPayment(unique(), 'razorpay');
+    // Razorpay payment + x-razorpay-signature (insert payment row directly because
+    // initiating a real Razorpay order now strictly requires RAZORPAY_KEY_ID/SECRET)
+    const rzpBaseOrder = await createOrder(unique());
+    const rzpPayRes = await db.query(
+      `INSERT INTO payments (order_id, provider, provider_payment_id, amount_cents, currency, status, metadata)
+       VALUES ($1, 'razorpay', $2, $3, $4, 'PENDING', $5::jsonb)
+       RETURNING *`,
+      [
+        rzpBaseOrder.id,
+        `order_rzp_test_${unique()}`,
+        rzpBaseOrder.total_cents,
+        config.payment.currency,
+        JSON.stringify({ orderNumber: rzpBaseOrder.order_number, mode: 'razorpay' }),
+      ]
+    );
+    const rzpOrder = {
+      orderId: rzpBaseOrder.id,
+      amountCents: Number(rzpPayRes.rows[0].amount_cents),
+    };
     const rzpRaw = JSON.stringify({
       id: `evt_rzp_${unique()}`,
       type: 'payment.captured',

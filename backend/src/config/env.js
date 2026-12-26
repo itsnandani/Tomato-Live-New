@@ -174,6 +174,13 @@ const config = {
     allowMockSimulation: isProduction
       ? process.env.ALLOW_MOCK_PAYMENT_SIMULATION === 'true'
       : process.env.ALLOW_MOCK_PAYMENT_SIMULATION !== 'false',
+    razorpay: {
+      keyId: (process.env.RAZORPAY_KEY_ID || '').trim(),
+      keySecret: (process.env.RAZORPAY_KEY_SECRET || '').trim(),
+      webhookSecret: (process.env.RAZORPAY_WEBHOOK_SECRET || '').trim(),
+      apiBaseUrl: (process.env.RAZORPAY_API_BASE_URL || 'https://api.razorpay.com/v1').replace(/\/+$/, ''),
+      timeoutMs: Number(process.env.RAZORPAY_TIMEOUT_MS || 10000),
+    },
   },
 
   ai: {

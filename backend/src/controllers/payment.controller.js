@@ -73,6 +73,7 @@ const webhook = asyncHandler(async (req, res) => {
     rawBody: req.rawBody,
     signatureHeader,
     payload: req.body,
+    razorpayEventId: req.headers['x-razorpay-event-id'],
     requireTimestamp,
     strictKeys,
     allowMultipleV1,

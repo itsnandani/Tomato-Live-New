@@ -7,7 +7,7 @@ const {
   verifyWebhookSignatureDetailed,
   generateProviderId,
 } = require('../utils/crypto');
-const { badRequest, notFound, unauthorized, forbidden, conflict } = require('../utils/errors');
+const { AppError, badRequest, notFound, unauthorized, forbidden, conflict } = require('../utils/errors');
 const logger = require('../utils/logger');
 const {
   ALLOWED_PAYMENT_PROVIDERS,
@@ -44,6 +44,133 @@ function canTransitionPayment(from, to) {
   return (PAYMENT_TRANSITIONS[from] || []).includes(to);
 }
 
+function isRazorpayConfigured() {
+  return Boolean(config.payment.razorpay.keyId && config.payment.razorpay.keySecret);
+}
+
+/**
+ * Create a Razorpay order via the official REST API using Basic Auth.
+ * Uses native fetch with timeout — no extra SDK dependency required.
+ * Never logs or returns RAZORPAY_KEY_SECRET.
+ */
+async function createRazorpayOrder({ amountCents, currency, receipt, notes, fetchFn = fetch }) {
+  const { keyId, keySecret, apiBaseUrl, timeoutMs } = config.payment.razorpay;
+  if (!keyId || !keySecret) {
+    throw new AppError(
+      'Razorpay credentials are not configured (set RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET)',
+      503,
+      'RAZORPAY_NOT_CONFIGURED'
+    );
+  }
+
+  const authHeader = `Basic ${Buffer.from(`${keyId}:${keySecret}`).toString('base64')}`;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  let response;
+  try {
+    response = await fetchFn(`${apiBaseUrl}/orders`, {
+      method: 'POST',
+      headers: {
+        Authorization: authHeader,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        amount: Number(amountCents),
+        currency: String(currency || config.payment.currency).toUpperCase(),
+        receipt: String(receipt || '').slice(0, 40),
+        notes: sanitizeMetadata(notes || {}),
+      }),
+      signal: controller.signal,
+    });
+  } catch (err) {
+    const isAbort = err?.name === 'AbortError';
+    throw new AppError(
+      isAbort ? 'Razorpay order creation timed out' : 'Failed to reach Razorpay API',
+      502,
+      'RAZORPAY_API_ERROR'
+    );
+  } finally {
+    clearTimeout(timer);
+  }
+
+  let data = null;
+  try {
+    data = await response.json();
+  } catch {
+    data = null;
+  }
+
+  if (!response.ok || !data?.id) {
+    const gatewayDesc = data?.error?.description || `HTTP ${response.status}`;
+    throw new AppError(`Razorpay order creation failed: ${gatewayDesc}`, 502, 'RAZORPAY_API_ERROR');
+  }
+
+  return data;
+}
+
+const RAZORPAY_EVENT_MAP = Object.freeze({
+  'order.paid': 'payment.captured',
+  'payment.authorized': 'payment.authorized',
+  'payment.captured': 'payment.captured',
+  'payment.failed': 'payment.failed',
+  'refund.processed': 'payment.refunded',
+});
+
+/**
+ * Normalize native Razorpay webhook payloads into Tomato Live's canonical webhook envelope
+ * while leaving generic/Stripe/mock payloads untouched.
+ * Signature verification and payloadHash ALWAYS run against the exact raw request bytes.
+ */
+function normalizeIncomingWebhookPayload(provider, payload, razorpayEventId) {
+  if (
+    provider !== 'razorpay' ||
+    !payload ||
+    typeof payload !== 'object' ||
+    (!payload.event && !payload.payload?.payment?.entity && !payload.payload?.refund?.entity)
+  ) {
+    return payload;
+  }
+
+  const paymentEntity = payload.payload?.payment?.entity || null;
+  const refundEntity = payload.payload?.refund?.entity || null;
+  const entity = paymentEntity || refundEntity || {};
+  const rawEvent = typeof payload.event === 'string' ? payload.event.trim() : '';
+  const mappedEventType = RAZORPAY_EVENT_MAP[rawEvent] || rawEvent;
+  const headerEventId = typeof razorpayEventId === 'string' ? razorpayEventId.trim() : '';
+  const eventId =
+    headerEventId ||
+    (typeof payload.eventId === 'string' ? payload.eventId.trim() : '') ||
+    (typeof payload.id === 'string' ? payload.id.trim() : '') ||
+    (rawEvent && entity.id ? `${rawEvent}:${entity.id}` : '');
+
+  const providerPaymentId = paymentEntity
+    ? paymentEntity.order_id || paymentEntity.id
+    : refundEntity
+      ? refundEntity.order_id ||
+        (refundEntity.notes?.orderId || refundEntity.notes?.order_id
+          ? undefined
+          : refundEntity.payment_id)
+      : entity.order_id || entity.id;
+
+  return {
+    eventId,
+    eventType: mappedEventType,
+    data: {
+      orderId: entity.notes?.orderId || entity.notes?.order_id,
+      providerPaymentId,
+      amountCents: typeof entity.amount === 'number' ? entity.amount : undefined,
+      currency: entity.currency,
+      metadata: {
+        razorpayEvent: rawEvent,
+        ...(paymentEntity?.id ? { razorpayPaymentId: paymentEntity.id } : {}),
+        ...(paymentEntity?.order_id ? { razorpayOrderId: paymentEntity.order_id } : {}),
+        ...(refundEntity?.id ? { razorpayRefundId: refundEntity.id } : {}),
+      },
+    },
+  };
+}
+
 /**
  * Create or fetch a payment intent/record for an order.
  * NEVER accepts or stores card numbers, CVVs, expiry, or PANs.
@@ -64,14 +191,34 @@ async function initiatePayment(orderId, user, requestedProvider) {
     throw badRequest('Cannot initiate payment for a cancelled order');
   }
 
-  const provider = requestedProvider || config.payment.provider;
+  const provider = normalizeAndValidateProvider(requestedProvider);
 
   const existing = await query('SELECT * FROM payments WHERE order_id = $1', [orderId]);
   if (existing.rowCount > 0) {
     return existing.rows[0];
   }
 
-  const providerPaymentId = generateProviderId(provider === 'stripe' ? 'pi' : provider === 'razorpay' ? 'pay' : 'tlpay');
+  let providerPaymentId;
+  let metadata = { orderNumber: order.order_number, mode: provider };
+
+  if (provider === 'razorpay') {
+    const rzpOrder = await createRazorpayOrder({
+      amountCents: order.total_cents,
+      currency: config.payment.currency,
+      receipt: order.order_number,
+      notes: { orderId: order.id, orderNumber: order.order_number },
+    });
+    providerPaymentId = rzpOrder.id;
+    metadata = {
+      ...metadata,
+      razorpayOrderId: rzpOrder.id,
+      razorpayKeyId: config.payment.razorpay.keyId,
+      razorpayStatus: rzpOrder.status || 'created',
+    };
+  } else {
+    providerPaymentId = generateProviderId(provider === 'stripe' ? 'pi' : 'tlpay');
+  }
+
   const res = await query(
     `INSERT INTO payments (order_id, provider, provider_payment_id, amount_cents, currency, status, metadata)
      VALUES ($1, $2, $3, $4, $5, 'PENDING', $6::jsonb)
@@ -82,7 +229,7 @@ async function initiatePayment(orderId, user, requestedProvider) {
       providerPaymentId,
       order.total_cents,
       config.payment.currency,
-      JSON.stringify({ orderNumber: order.order_number, mode: provider }),
+      JSON.stringify(metadata),
     ]
   );
 
@@ -297,7 +444,8 @@ async function processPaymentWebhook({
   provider,
   rawBody,
   signatureHeader,
-  payload,
+  payload: rawPayload,
+  razorpayEventId,
   requireTimestamp = false,
   strictKeys = requireTimestamp,
   allowMultipleV1 = false,
@@ -305,6 +453,7 @@ async function processPaymentWebhook({
   nowSeconds,
 }) {
   const normalizedProvider = normalizeAndValidateProvider(provider);
+  const payload = normalizeIncomingWebhookPayload(normalizedProvider, rawPayload, razorpayEventId);
 
   if (!Buffer.isBuffer(rawBody) || rawBody.length === 0) {
     throw badRequest(
@@ -315,10 +464,14 @@ async function processPaymentWebhook({
   }
 
   const bodyBuffer = rawBody;
+  const webhookSecret =
+    normalizedProvider === 'razorpay' && config.payment.razorpay.webhookSecret
+      ? config.payment.razorpay.webhookSecret
+      : config.payment.webhookSecret;
   const verification = verifyWebhookSignatureDetailed(
     bodyBuffer,
     signatureHeader,
-    config.payment.webhookSecret,
+    webhookSecret,
     {
       toleranceSeconds,
       requireTimestamp,
@@ -586,4 +739,7 @@ module.exports = {
   processPaymentWebhook,
   simulateMockWebhook,
   canTransitionPayment,
+  isRazorpayConfigured,
+  createRazorpayOrder,
+  normalizeIncomingWebhookPayload,
 };

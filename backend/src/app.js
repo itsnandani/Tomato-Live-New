@@ -1,7 +1,6 @@
 const express = require('express');
 const cors = require('cors');
 const helmet = require('helmet');
-const rateLimit = require('express-rate-limit');
 const swaggerUi = require('swagger-ui-express');
 
 const config = require('./config/env');
@@ -10,6 +9,7 @@ const redis = require('./config/redis');
 const dispatchQueue = require('./queues/dispatch.queue');
 const swaggerSpec = require('./config/swagger');
 const { notFoundHandler, errorHandler } = require('./middleware/errorHandler');
+const { createApiLimiter, maybeMiddleware } = require('./middleware/rateLimiters');
 
 const authRoutes = require('./routes/auth.routes');
 const customerRoutes = require('./routes/customer.routes');
@@ -61,20 +61,9 @@ app.use(
 );
 app.use(express.urlencoded({ extended: false }));
 
-// Rate limiting (relaxed in test mode)
-if (!config.isTest) {
-  const apiLimiter = rateLimit({
-    windowMs: 15 * 60 * 1000,
-    max: 500,
-    standardHeaders: true,
-    legacyHeaders: false,
-    message: {
-      success: false,
-      error: { code: 'RATE_LIMITED', message: 'Too many requests, please try again later.' },
-    },
-  });
-  app.use('/api', apiLimiter);
-}
+// Shared Redis-backed rate limiting (gracefully degrades to in-memory; relaxed in test mode)
+const apiLimiter = createApiLimiter();
+app.use('/api', maybeMiddleware(apiLimiter));
 
 // Health check
 app.get('/health', async (_req, res) => {

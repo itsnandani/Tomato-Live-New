@@ -9,6 +9,7 @@ const logger = require('../utils/logger');
 let worker = null;
 
 function startDispatchWorker() {
+  if (worker) return worker;
   if (!isRedisAvailable()) {
     logger.info('Dispatch worker not started (Redis unavailable)');
     return null;
@@ -103,7 +104,12 @@ async function stopDispatchWorker() {
   }
 }
 
+function isWorkerRunning() {
+  return Boolean(worker);
+}
+
 module.exports = {
   startDispatchWorker,
   stopDispatchWorker,
+  isWorkerRunning,
 };

@@ -4,10 +4,47 @@ const config = require('./config/env');
 const db = require('./config/db');
 const redis = require('./config/redis');
 const socketManager = require('./sockets/socketManager');
+const orderStream = require('./sockets/orderStream');
 const dispatchService = require('./services/dispatch.service');
 const dispatchQueue = require('./queues/dispatch.queue');
 const dispatchWorker = require('./workers/dispatch.worker');
 const logger = require('./utils/logger');
+
+let redisSubsystemsInitPromise = null;
+
+/**
+ * Idempotently start BullMQ worker, maintenance schedulers, Socket.IO Redis adapter,
+ * and multi-instance SSE Redis Pub/Sub whenever Redis connects or recovers after an outage.
+ */
+async function ensureRedisSubsystems({
+  isAvailable = redis.isRedisAvailable,
+  startWorker = dispatchWorker.startDispatchWorker,
+  scheduleJobs = dispatchQueue.scheduleMaintenanceJobs,
+  attachAdapter = socketManager.attachRedisAdapter,
+  initSsePubSub = orderStream.initRedisPubSub,
+} = {}) {
+  if (!isAvailable()) return false;
+  if (redisSubsystemsInitPromise) return redisSubsystemsInitPromise;
+
+  redisSubsystemsInitPromise = (async () => {
+    try {
+      startWorker();
+      await scheduleJobs();
+      await attachAdapter();
+      await initSsePubSub();
+      return true;
+    } catch (err) {
+      logger.error('Redis/BullMQ subsystem initialization failed; HTTP server remains running', {
+        error: err.message,
+      });
+      return false;
+    }
+  })().finally(() => {
+    redisSubsystemsInitPromise = null;
+  });
+
+  return redisSubsystemsInitPromise;
+}
 
 async function startServer() {
   if (config.db.configIssue) {
@@ -50,21 +87,21 @@ async function startServer() {
   logger.info(`Tomato Live backend running on http://0.0.0.0:${config.port}`);
   logger.info(`Swagger docs available at ${config.publicApiUrl}/api-docs`);
 
-  // Initialize Redis & BullMQ worker non-blockingly after HTTP listener is up
-  try {
-    await redis.initRedis();
-    if (redis.isRedisAvailable()) {
-      dispatchWorker.startDispatchWorker();
-      await dispatchQueue.scheduleMaintenanceJobs();
-    }
-  } catch (err) {
-    logger.error('Redis/BullMQ initialization failed; HTTP server remains running', {
-      error: err.message,
-    });
+  // Register automatic recovery hook BEFORE initRedis() so even if Redis is down at boot
+  // and comes up later, worker, schedulers, Socket.IO adapter, and SSE Pub/Sub all start cleanly.
+  const unsubscribeReady = redis.onRedisReady(() => {
+    ensureRedisSubsystems();
+  });
+
+  // Initialize Redis & BullMQ subsystems non-blockingly after HTTP listener is up
+  await redis.initRedis();
+  if (redis.isRedisAvailable()) {
+    await ensureRedisSubsystems();
   }
 
   const shutdown = async (signal) => {
     logger.info(`Received ${signal}; shutting down gracefully...`);
+    unsubscribeReady();
     await dispatchWorker.stopDispatchWorker();
     await dispatchQueue.closeDispatchQueue();
     await socketManager.closeSocketServer();
@@ -86,4 +123,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { startServer };
+module.exports = { startServer, ensureRedisSubsystems };

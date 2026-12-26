@@ -1,6 +1,8 @@
 const { Server } = require('socket.io');
+const { createAdapter } = require('@socket.io/redis-adapter');
 const config = require('../config/env');
 const { query } = require('../config/db');
+const { createPubSubClients } = require('../config/redis');
 const { resolveUserFromToken } = require('../middleware/auth');
 const riderService = require('../services/rider.service');
 const { calculateOrderEta } = require('../services/eta.service');
@@ -9,6 +11,8 @@ const orderStream = require('./orderStream');
 const logger = require('../utils/logger');
 
 let ioInstance = null;
+let adapterClients = null;
+let adapterAttachPromise = null;
 
 function extractSocketToken(socket) {
   const authToken = socket.handshake?.auth?.token;
@@ -185,8 +189,45 @@ function broadcastRiderLocation(riderId, rider, activeOrders = []) {
   }
 }
 
+async function attachRedisAdapter({ clientsFactory = createPubSubClients } = {}) {
+  if (!ioInstance) return false;
+  if (adapterClients) return true;
+  if (adapterAttachPromise) return adapterAttachPromise;
+
+  adapterAttachPromise = (async () => {
+    const clients = await clientsFactory('socket-io-adapter');
+    if (!clients) return false;
+    ioInstance.adapter(createAdapter(clients.pub, clients.sub));
+    adapterClients = clients;
+    logger.info('Socket.IO Redis adapter attached');
+    return true;
+  })()
+    .catch((err) => {
+      logger.warn('Failed to attach Socket.IO Redis adapter; using in-memory adapter', {
+        error: err.message,
+      });
+      return false;
+    })
+    .finally(() => {
+      adapterAttachPromise = null;
+    });
+
+  return adapterAttachPromise;
+}
+
+function isRedisAdapterAttached() {
+  return Boolean(adapterClients);
+}
+
 async function closeSocketServer() {
   orderStream.closeAllStreams();
+  await orderStream.closeRedisPubSub();
+  if (adapterClients) {
+    const { pub, sub } = adapterClients;
+    adapterClients = null;
+    try { await sub.quit(); } catch { sub.disconnect(); }
+    try { await pub.quit(); } catch { pub.disconnect(); }
+  }
   if (ioInstance) {
     await new Promise((resolve) => ioInstance.close(resolve));
     ioInstance = null;
@@ -195,6 +236,8 @@ async function closeSocketServer() {
 
 module.exports = {
   initSocketServer,
+  attachRedisAdapter,
+  isRedisAdapterAttached,
   getIO,
   emitToOrder,
   emitToRider,

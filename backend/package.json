@@ -14,6 +14,7 @@
     "test:watch": "jest --runInBand --watch"
   },
   "dependencies": {
+    "@socket.io/redis-adapter": "^8.3.0",
     "bcryptjs": "^2.4.3",
     "bullmq": "^5.15.0",
     "cors": "^2.8.5",
