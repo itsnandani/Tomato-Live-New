@@ -6,6 +6,12 @@ import {
   formatLastPingAge,
   startRiderHeartbeat,
 } from '../services/riderHeartbeat';
+import {
+  OFFER_POLL_INTERVAL_MS,
+  mergeIncomingOffer,
+  removeOfferById,
+  startPendingOffersPoller,
+} from '../services/riderOffers';
 
 const RIDER_NEXT = {
   ASSIGNED: { status: 'PICKED_UP', label: 'Mark Picked Up' },
@@ -21,26 +27,59 @@ export default function RiderDashboard({ socket }) {
   const [lng, setLng] = useState('');
   const [error, setError] = useState('');
   const [heartbeatError, setHeartbeatError] = useState('');
+  const [offersError, setOffersError] = useState('');
   const [msg, setMsg] = useState('');
   const [nowTick, setNowTick] = useState(Date.now());
   const pingInFlightRef = useRef(false);
+  const offersInFlightRef = useRef(false);
+  const offersMutationVersionRef = useRef(0);
   const coordsInitializedRef = useRef(false);
   const latestCoordsRef = useRef({ latitude: null, longitude: null });
   const latestAvailableRef = useRef(false);
 
-  const loadAll = useCallback(async ({ syncInputs = false } = {}) => {
+  const fetchPendingOffers = useCallback(async () => {
+    if (offersInFlightRef.current) return null;
+    offersInFlightRef.current = true;
+    const startVersion = offersMutationVersionRef.current;
     try {
-      const [pRes, oRes, dRes] = await Promise.all([
-        apiFetch('/api/riders/me'),
-        apiFetch('/api/dispatch/offers/pending'),
-        apiFetch('/api/orders'),
-      ]);
-      setProfile(pRes.data);
-      setOffers(oRes.data);
-      setOrders(dRes.data);
-      if (hasValidCoordinates(pRes.data.current_latitude, pRes.data.current_longitude)) {
-        const nextLat = String(pRes.data.current_latitude);
-        const nextLng = String(pRes.data.current_longitude);
+      const oRes = await apiFetch('/api/dispatch/offers/pending');
+      setOffersError('');
+      // Ignore stale responses that began before a newer Socket.IO offer push or accept/reject.
+      if (startVersion !== offersMutationVersionRef.current) return null;
+      return Array.isArray(oRes.data) ? oRes.data : [];
+    } finally {
+      offersInFlightRef.current = false;
+    }
+  }, []);
+
+  const refreshPendingOffers = useCallback(async () => {
+    try {
+      const nextOffers = await fetchPendingOffers();
+      if (Array.isArray(nextOffers)) {
+        setOffers(nextOffers);
+      }
+    } catch (err) {
+      // Preserve valid existing offers on transient API failure
+      setOffersError(`Unable to refresh offers: ${err?.message || 'Request failed.'}`);
+    }
+  }, [fetchPendingOffers]);
+
+  const loadAll = useCallback(async ({ syncInputs = false } = {}) => {
+    const loadAllStartVersion = offersMutationVersionRef.current;
+    const [profileResult, offersResult, ordersResult] = await Promise.allSettled([
+      apiFetch('/api/riders/me'),
+      apiFetch('/api/dispatch/offers/pending'),
+      apiFetch('/api/orders'),
+    ]);
+
+    const errors = [];
+
+    if (profileResult.status === 'fulfilled') {
+      const pData = profileResult.value.data;
+      setProfile(pData);
+      if (hasValidCoordinates(pData.current_latitude, pData.current_longitude)) {
+        const nextLat = String(pData.current_latitude);
+        const nextLng = String(pData.current_longitude);
         // Never overwrite manual coordinate inputs during background auto-heartbeat refreshes.
         if (syncInputs || !coordsInitializedRef.current) {
           setLat(nextLat);
@@ -48,15 +87,37 @@ export default function RiderDashboard({ socket }) {
           coordsInitializedRef.current = true;
         }
         latestCoordsRef.current = {
-          latitude: Number(pRes.data.current_latitude),
-          longitude: Number(pRes.data.current_longitude),
+          latitude: Number(pData.current_latitude),
+          longitude: Number(pData.current_longitude),
         };
       } else {
         latestCoordsRef.current = { latitude: null, longitude: null };
       }
-      latestAvailableRef.current = Boolean(pRes.data.is_available);
-    } catch (err) {
-      setError(err.message);
+      latestAvailableRef.current = Boolean(pData.is_available);
+    } else {
+      errors.push(profileResult.reason?.message || 'Unable to load rider profile.');
+    }
+
+    if (offersResult.status === 'fulfilled') {
+      if (loadAllStartVersion === offersMutationVersionRef.current) {
+        setOffers(Array.isArray(offersResult.value.data) ? offersResult.value.data : []);
+      }
+      setOffersError('');
+    } else {
+      // Keep valid existing offers visible if offers fetch fails
+      setOffersError(
+        `Unable to refresh offers: ${offersResult.reason?.message || 'Request failed.'}`
+      );
+    }
+
+    if (ordersResult.status === 'fulfilled') {
+      setOrders(Array.isArray(ordersResult.value.data) ? ordersResult.value.data : []);
+    } else {
+      errors.push(ordersResult.reason?.message || 'Unable to load assigned deliveries.');
+    }
+
+    if (errors.length > 0) {
+      setError(errors.join(' · '));
     }
   }, []);
 
@@ -73,17 +134,46 @@ export default function RiderDashboard({ socket }) {
   useEffect(() => {
     if (!socket) return undefined;
     const refresh = () => loadAll({ syncInputs: false });
+    const handleOfferPush = (payload) => {
+      // Immediately render incoming offer from Socket.IO payload (deduped by offer ID)
+      // without waiting for all 3 dashboard requests, then reconcile in the background.
+      offersMutationVersionRef.current += 1;
+      setOffers((prev) => mergeIncomingOffer(prev, payload));
+      setOffersError('');
+      refreshPendingOffers();
+    };
+    const handleOfferExpired = (payload) => {
+      offersMutationVersionRef.current += 1;
+      setOffers((prev) => removeOfferById(prev, payload?.offerId));
+      refreshPendingOffers();
+      loadAll({ syncInputs: false });
+    };
     socket.on('connect', refresh);
-    socket.on('dispatch:offer', refresh);
-    socket.on('dispatch:expired', refresh);
+    socket.on('dispatch:offer', handleOfferPush);
+    socket.on('dispatch:expired', handleOfferExpired);
     socket.on('rider:offline', refresh);
     return () => {
       socket.off('connect', refresh);
-      socket.off('dispatch:offer', refresh);
-      socket.off('dispatch:expired', refresh);
+      socket.off('dispatch:offer', handleOfferPush);
+      socket.off('dispatch:expired', handleOfferExpired);
       socket.off('rider:offline', refresh);
     };
-  }, [socket, loadAll]);
+  }, [socket, loadAll, refreshPendingOffers]);
+
+  // Dedicated 5-second pending-offer polling fallback while rider is Available and tab is visible.
+  const pollingActive = Boolean(profile?.is_available);
+  useEffect(() => {
+    if (!pollingActive) return undefined;
+    return startPendingOffersPoller({
+      intervalMs: OFFER_POLL_INTERVAL_MS,
+      isEnabled: () => latestAvailableRef.current,
+      fetchOffers: fetchPendingOffers,
+      onOffers: (nextOffers) => setOffers(nextOffers),
+      onError: (err) => {
+        setOffersError(`Unable to refresh offers: ${err?.message || 'Request failed.'}`);
+      },
+    });
+  }, [pollingActive, fetchPendingOffers]);
 
   const sendLocation = useCallback(
     async (nextLat, nextLng, { isAuto = false, rethrow = false } = {}) => {
@@ -197,6 +287,8 @@ export default function RiderDashboard({ socket }) {
     setMsg('');
     try {
       await apiFetch(`/api/dispatch/offers/${offerId}/${action}`, { method: 'POST' });
+      offersMutationVersionRef.current += 1;
+      setOffers((prev) => removeOfferById(prev, offerId));
       setMsg(action === 'accept' ? 'Offer accepted! Order assigned to you.' : 'Offer rejected.');
       await loadAll({ syncInputs: false });
     } catch (err) {
@@ -231,6 +323,7 @@ export default function RiderDashboard({ socket }) {
     <div>
       {error && <div className="alert alert-error">{error}</div>}
       {heartbeatError && <div className="alert alert-error">{heartbeatError}</div>}
+      {offersError && <div className="alert alert-error">{offersError}</div>}
       {msg && <div className="alert alert-success">{msg}</div>}
 
       <div className="grid-2" style={{ marginBottom: '1.25rem' }}>
@@ -384,7 +477,7 @@ export default function RiderDashboard({ socket }) {
       {/* Active & Past Assigned Deliveries */}
       <div className="section-header">
         <h3 className="section-title">Assigned Deliveries ({orders.length})</h3>
-        <button type="button" className="btn btn-secondary btn-sm" onClick={loadAll}>
+        <button type="button" className="btn btn-secondary btn-sm" onClick={() => loadAll({ syncInputs: false })}>
           Refresh
         </button>
       </div>
