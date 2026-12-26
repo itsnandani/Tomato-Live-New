@@ -22,17 +22,38 @@ const HEARTBEAT_MODULE_URL = pathToFileURL(
 ).href;
 
 describe('Frontend riderHeartbeat helper (ESM)', () => {
-  test('validates coordinates, formats ping age, handles start/stop, overlap guard, and errors', () => {
+  test('validates adaptive intervals, socket-first fallback, geolocation errors, visibility gating, overlap guard, and cleanup', () => {
     const script = `
       import assert from 'node:assert/strict';
       import {
         HEARTBEAT_INTERVAL_MS,
+        ACTIVE_DELIVERY_HEARTBEAT_MS,
         hasValidCoordinates,
+        hasActiveDelivery,
+        getHeartbeatIntervalMs,
+        getGeolocationErrorMessage,
         formatLastPingAge,
+        sendAdaptiveRiderLocation,
         startRiderHeartbeat,
       } from ${JSON.stringify(HEARTBEAT_MODULE_URL)};
 
       assert.equal(HEARTBEAT_INTERVAL_MS, 25000);
+      assert.equal(ACTIVE_DELIVERY_HEARTBEAT_MS, 5000);
+
+      // Adaptive cadence helpers
+      assert.equal(hasActiveDelivery([]), false);
+      assert.equal(hasActiveDelivery([{ status: 'PLACED' }, { status: 'DELIVERED' }]), false);
+      assert.equal(hasActiveDelivery([{ status: 'ASSIGNED' }]), true);
+      assert.equal(hasActiveDelivery([{ status: 'PICKED_UP' }]), true);
+      assert.equal(hasActiveDelivery([{ status: 'OUT_FOR_DELIVERY' }]), true);
+      assert.equal(getHeartbeatIntervalMs({ hasActiveDelivery: false }), 25000);
+      assert.equal(getHeartbeatIntervalMs({ hasActiveDelivery: true }), 5000);
+
+      // Distinct geolocation error messages
+      assert.match(getGeolocationErrorMessage({ code: 1 }), /permission denied/i);
+      assert.match(getGeolocationErrorMessage({ code: 2 }), /unavailable/i);
+      assert.match(getGeolocationErrorMessage({ code: 3 }), /timed out/i);
+      assert.match(getGeolocationErrorMessage({ code: 99 }), /unable to read gps/i);
 
       // Coordinate validation (never invents defaults)
       assert.equal(hasValidCoordinates(22.458, 88.17), true);
@@ -54,18 +75,100 @@ describe('Frontend riderHeartbeat helper (ESM)', () => {
       assert.equal(formatLastPingAge(new Date(now - 120000).toISOString(), now), '2m ago');
       assert.equal(formatLastPingAge('invalid-date', now), 'Unknown');
 
-      // Fake timer harness for deterministic start/stop/overlap/error verification
+      // Socket.IO-first with HTTP fallback verification
+      let httpCalls = 0;
+      const fallbackHttp = async () => {
+        httpCalls += 1;
+        return { lastLocationAt: '2026-12-26T12:00:00.000Z', rider: null };
+      };
+
+      // 1. Connected Socket.IO with ok ack -> uses socket, never calls HTTP
+      const okSocket = {
+        connected: true,
+        emit: (evt, payload, ack) => {
+          assert.equal(evt, 'rider:location_update');
+          assert.equal(payload.latitude, 22.458);
+          assert.equal(payload.longitude, 88.17);
+          ack({ ok: true, lastLocationAt: '2026-12-26T12:00:01.000Z' });
+        },
+      };
+      const viaSocket = await sendAdaptiveRiderLocation({
+        latitude: 22.458,
+        longitude: 88.17,
+        socket: okSocket,
+        fallbackHttp,
+      });
+      assert.equal(viaSocket.transport, 'socket');
+      assert.equal(httpCalls, 0);
+
+      // 2. Disconnected socket -> falls back to HTTP
+      const viaDisconnected = await sendAdaptiveRiderLocation({
+        latitude: 22.458,
+        longitude: 88.17,
+        socket: { connected: false, emit: () => assert.fail('must not emit when disconnected') },
+        fallbackHttp,
+      });
+      assert.equal(viaDisconnected.transport, 'http');
+      assert.equal(httpCalls, 1);
+
+      // 3. Socket ack error -> falls back to HTTP
+      const failSocket = {
+        connected: true,
+        emit: (_evt, _payload, ack) => ack({ ok: false, error: 'rejected' }),
+      };
+      const viaAckError = await sendAdaptiveRiderLocation({
+        latitude: 22.458,
+        longitude: 88.17,
+        socket: failSocket,
+        fallbackHttp,
+      });
+      assert.equal(viaAckError.transport, 'http');
+      assert.equal(httpCalls, 2);
+
+      // 4. Socket ack timeout -> falls back to HTTP
+      const silentSocket = {
+        connected: true,
+        emit: () => {},
+      };
+      const viaTimeout = await sendAdaptiveRiderLocation({
+        latitude: 22.458,
+        longitude: 88.17,
+        socket: silentSocket,
+        fallbackHttp,
+        ackTimeoutMs: 25,
+      });
+      assert.equal(viaTimeout.transport, 'http');
+      assert.equal(httpCalls, 3);
+
+      // Fake timer + fake document harness for visibility, overlap guard, errors, and cleanup
       let capturedTick = null;
       let capturedInterval = null;
       let clearedCount = 0;
+      let visHandler = null;
+      let visRemoved = 0;
       let enabled = true;
+      let visible = true;
       let coords = { latitude: 22.458, longitude: 88.17 };
       const calls = [];
       const errors = [];
       let releaseFirst = null;
 
+      const fakeDoc = {
+        addEventListener: (evt, fn) => {
+          assert.equal(evt, 'visibilitychange');
+          visHandler = fn;
+        },
+        removeEventListener: (evt, fn) => {
+          assert.equal(evt, 'visibilitychange');
+          assert.equal(fn, visHandler);
+          visRemoved += 1;
+        },
+      };
+
       const stop = startRiderHeartbeat({
+        intervalMs: ACTIVE_DELIVERY_HEARTBEAT_MS,
         isEnabled: () => enabled,
+        isVisible: () => visible,
         getCoords: () => coords,
         sendPing: (lat, lng) => {
           calls.push([lat, lng]);
@@ -87,9 +190,10 @@ describe('Frontend riderHeartbeat helper (ESM)', () => {
           assert.equal(id, 42);
           clearedCount += 1;
         },
+        documentObj: fakeDoc,
       });
 
-      assert.equal(capturedInterval, 25000);
+      assert.equal(capturedInterval, 5000);
 
       // Tick 1 starts in-flight ping; Tick 2 overlaps and must be skipped
       const p1 = capturedTick();
@@ -100,7 +204,13 @@ describe('Frontend riderHeartbeat helper (ESM)', () => {
       releaseFirst();
       await p1;
 
-      // Disabled -> skipped
+      // Hidden tab -> skipped
+      visible = false;
+      await capturedTick();
+      assert.equal(calls.length, 1);
+
+      // Disabled -> skipped even when visible
+      visible = true;
       enabled = false;
       await capturedTick();
       assert.equal(calls.length, 1);
@@ -117,15 +227,18 @@ describe('Frontend riderHeartbeat helper (ESM)', () => {
       assert.equal(calls.length, 2);
       assert.deepEqual(errors, ['network blip']);
 
-      // Tick 3 succeeds after prior error
-      await capturedTick();
+      // Returning to visible triggers immediate recovery ping (Tick 3)
+      visHandler();
+      await new Promise((r) => setTimeout(r, 10));
       assert.equal(calls.length, 3);
 
-      // Stop cleans up idempotently and blocks further ticks
+      // Stop cleans up interval + visibilitychange idempotently and blocks further ticks
       stop();
       stop();
       assert.equal(clearedCount, 1);
+      assert.equal(visRemoved, 1);
       await capturedTick();
+      visHandler();
       assert.equal(calls.length, 3);
 
       console.log('HEARTBEAT_ESM_TESTS_OK');
@@ -137,6 +250,23 @@ describe('Frontend riderHeartbeat helper (ESM)', () => {
     });
     expect(result.status).toBe(0);
     expect(result.stdout).toContain('HEARTBEAT_ESM_TESTS_OK');
+  });
+
+  test('RiderDashboard.jsx uses adaptive Socket.IO-first GPS updates without calling loadAll() on auto-heartbeat', () => {
+    const fs = require('fs');
+    const src = fs.readFileSync(
+      path.resolve(__dirname, '../../frontend/src/pages/RiderDashboard.jsx'),
+      'utf8'
+    );
+    expect(src).toContain('sendAdaptiveRiderLocation');
+    expect(src).toContain('getHeartbeatIntervalMs');
+    expect(src).toContain('getGeolocationErrorMessage');
+    expect(src).toContain('socketRef.current');
+    // Verify executable code in the auto-heartbeat branch never calls loadAll()
+    const autoBranch = src.match(/if \(isAuto\) \{[\s\S]*?return;\s*\}/);
+    expect(autoBranch).not.toBeNull();
+    const autoCodeOnly = autoBranch[0].replace(/\/\/.*$/gm, '');
+    expect(autoCodeOnly).not.toContain('loadAll(');
   });
 });
 

@@ -1,9 +1,12 @@
 import React, { useEffect, useState, useCallback, useRef } from 'react';
 import { apiFetch, formatINR } from '../services/api';
 import {
-  HEARTBEAT_INTERVAL_MS,
   hasValidCoordinates,
+  hasActiveDelivery,
+  getHeartbeatIntervalMs,
+  getGeolocationErrorMessage,
   formatLastPingAge,
+  sendAdaptiveRiderLocation,
   startRiderHeartbeat,
 } from '../services/riderHeartbeat';
 import {
@@ -33,9 +36,15 @@ export default function RiderDashboard({ socket }) {
   const pingInFlightRef = useRef(false);
   const offersInFlightRef = useRef(false);
   const offersMutationVersionRef = useRef(0);
+  const [heartbeatTransport, setHeartbeatTransport] = useState(null);
   const coordsInitializedRef = useRef(false);
+  const socketRef = useRef(socket);
   const latestCoordsRef = useRef({ latitude: null, longitude: null });
   const latestAvailableRef = useRef(false);
+
+  useEffect(() => {
+    socketRef.current = socket;
+  }, [socket]);
 
   const fetchPendingOffers = useCallback(async () => {
     if (offersInFlightRef.current) return null;
@@ -191,25 +200,56 @@ export default function RiderDashboard({ socket }) {
         setMsg('');
       }
       try {
-        // Automatic heartbeats MUST omit isAvailable so an in-flight ping can never
-        // overwrite a concurrent Pause Availability action on the backend.
+        if (isAuto) {
+          // Adaptive Socket.IO-first update with HTTP fallback; omits isAvailable so an
+          // in-flight heartbeat can never re-enable a paused rider. Avoids calling loadAll().
+          const result = await sendAdaptiveRiderLocation({
+            latitude: Number(nextLat),
+            longitude: Number(nextLng),
+            socket: socketRef.current,
+            fallbackHttp: async (latNum, lngNum) => {
+              const res = await apiFetch('/api/riders/location', {
+                method: 'POST',
+                body: JSON.stringify({ latitude: latNum, longitude: lngNum }),
+              });
+              return {
+                lastLocationAt: res.data?.rider?.last_location_at,
+                rider: res.data?.rider || null,
+              };
+            },
+          });
+          latestCoordsRef.current = { latitude: Number(nextLat), longitude: Number(nextLng) };
+          setHeartbeatTransport(result.transport);
+          setHeartbeatError('');
+          setProfile((prev) => {
+            if (!prev) return prev;
+            const nextAt = result.lastLocationAt || new Date().toISOString();
+            return {
+              ...prev,
+              current_latitude: result.rider?.current_latitude ?? Number(nextLat),
+              current_longitude: result.rider?.current_longitude ?? Number(nextLng),
+              last_location_at: nextAt,
+              is_online: true,
+              effective_online: true,
+              last_location_age_seconds: 0,
+            };
+          });
+          return;
+        }
+
         const payload = {
           latitude: Number(nextLat),
           longitude: Number(nextLng),
-          ...(isAuto ? {} : { isAvailable: latestAvailableRef.current }),
+          isAvailable: latestAvailableRef.current,
         };
         await apiFetch('/api/riders/location', {
           method: 'POST',
           body: JSON.stringify(payload),
         });
         latestCoordsRef.current = { latitude: Number(nextLat), longitude: Number(nextLng) };
-        if (isAuto) {
-          setHeartbeatError('');
-        } else {
-          coordsInitializedRef.current = true;
-          setMsg(`GPS updated (${Number(nextLat).toFixed(4)}, ${Number(nextLng).toFixed(4)})`);
-        }
-        await loadAll({ syncInputs: !isAuto });
+        coordsInitializedRef.current = true;
+        setMsg(`GPS updated (${Number(nextLat).toFixed(4)}, ${Number(nextLng).toFixed(4)})`);
+        await loadAll({ syncInputs: true });
       } catch (err) {
         if (isAuto) {
           if (rethrow) throw err;
@@ -226,17 +266,19 @@ export default function RiderDashboard({ socket }) {
     [loadAll]
   );
 
-  // Automatic GPS heartbeat every 25s while Available and real saved coordinates exist,
-  // plus immediate recovery ping when returning to a visible browser tab.
+  // Adaptive automatic GPS heartbeat: 5s during active delivery, 25s while idle & available.
+  // Pauses when the browser tab is hidden and resumes immediately when visible.
   const hasConfirmedCoords = Boolean(
     profile && hasValidCoordinates(profile.current_latitude, profile.current_longitude)
   );
+  const isDelivering = hasActiveDelivery(orders);
+  const heartbeatIntervalMs = getHeartbeatIntervalMs({ hasActiveDelivery: isDelivering });
   const heartbeatActive = Boolean(profile?.is_available && hasConfirmedCoords);
 
   useEffect(() => {
     if (!heartbeatActive) return undefined;
-    const stopHeartbeat = startRiderHeartbeat({
-      intervalMs: HEARTBEAT_INTERVAL_MS,
+    return startRiderHeartbeat({
+      intervalMs: heartbeatIntervalMs,
       isEnabled: () => latestAvailableRef.current,
       getCoords: () => latestCoordsRef.current,
       sendPing: (nextLat, nextLng) =>
@@ -247,21 +289,7 @@ export default function RiderDashboard({ socket }) {
         );
       },
     });
-
-    const handleVisibilityChange = () => {
-      if (document.visibilityState !== 'visible') return;
-      if (!latestAvailableRef.current) return;
-      const coords = latestCoordsRef.current;
-      if (!hasValidCoordinates(coords.latitude, coords.longitude)) return;
-      sendLocation(coords.latitude, coords.longitude, { isAuto: true });
-    };
-
-    document.addEventListener('visibilitychange', handleVisibilityChange);
-    return () => {
-      document.removeEventListener('visibilitychange', handleVisibilityChange);
-      stopHeartbeat();
-    };
-  }, [heartbeatActive, sendLocation]);
+  }, [heartbeatActive, heartbeatIntervalMs, sendLocation]);
 
   const toggleAvailability = async () => {
     setError('');
@@ -336,7 +364,11 @@ export default function RiderDashboard({ socket }) {
               </p>
               <p className="muted small" style={{ marginTop: '0.25rem' }}>
                 Last GPS ping: {formatLastPingAge(profile.last_location_at, nowTick)}
-                {heartbeatActive ? ` · Auto-heartbeat every ${HEARTBEAT_INTERVAL_MS / 1000}s` : ''}
+                {heartbeatActive
+                  ? ` · Auto-heartbeat every ${heartbeatIntervalMs / 1000}s${
+                      isDelivering ? ' (active delivery)' : ''
+                    }${heartbeatTransport ? ` via ${heartbeatTransport === 'socket' ? 'Socket.IO' : 'HTTP'}` : ''}`
+                  : ''}
               </p>
             </div>
             <div className="chip-row">
@@ -400,7 +432,7 @@ export default function RiderDashboard({ socket }) {
                     setLng(nextLng);
                     sendLocation(nextLat, nextLng);
                   },
-                  () => setError('Location permission denied — enter manual coordinates and send a ping.')
+                  (err) => setError(getGeolocationErrorMessage(err))
                 );
               }}
             >
