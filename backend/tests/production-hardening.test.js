@@ -756,4 +756,107 @@ describe('Razorpay payment integration & webhook normalization', () => {
       if (uids.length) await db.query('DELETE FROM users WHERE id = ANY($1::uuid[])', [uids]).catch(() => {});
     }
   });
+
+  test('Razorpay safety guards: provider mismatch 409, prod webhook secret 503, prod mock simulation 403, UI AUTHORIZED state', async () => {
+    const fs = require('fs');
+    const path = require('path');
+
+    // Fix 2: In production Razorpay mode, missing RAZORPAY_WEBHOOK_SECRET fails closed with 503
+    const origIsProd = config.isProduction;
+    const origProvider = config.payment.provider;
+    const origAllowMock = config.payment.allowMockSimulation;
+    try {
+      config.isProduction = true;
+      config.payment.provider = 'razorpay';
+      config.payment.allowMockSimulation = true;
+      config.payment.razorpay.webhookSecret = '';
+
+      const rawBody = Buffer.from(JSON.stringify({ event: 'payment.captured' }), 'utf8');
+      await expect(
+        paymentService.processPaymentWebhook({
+          provider: 'razorpay',
+          rawBody,
+          signatureHeader: 'a'.repeat(64),
+          payload: { event: 'payment.captured' },
+        })
+      ).rejects.toMatchObject({ statusCode: 503, code: 'RAZORPAY_WEBHOOK_NOT_CONFIGURED' });
+
+      // Fix 3 (backend): simulateMockWebhook blocked with 403 even if allowMockSimulation=true
+      await expect(
+        paymentService.simulateMockWebhook(
+          '00000000-0000-4000-8000-000000000001',
+          { role: 'customer', customerId: '00000000-0000-4000-8000-000000000002' },
+          'captured'
+        )
+      ).rejects.toMatchObject({ statusCode: 403 });
+    } finally {
+      config.isProduction = origIsProd;
+      config.payment.provider = origProvider;
+      config.payment.allowMockSimulation = origAllowMock;
+    }
+
+    // Fix 3 & 4 (frontend): OrderTracker hides mock buttons in razorpay mode and handles AUTHORIZED state
+    const trackerSrc = fs.readFileSync(
+      path.resolve(__dirname, '../../frontend/src/components/OrderTracker.jsx'),
+      'utf8'
+    );
+    expect(trackerSrc).toContain("paymentConfig.allowMockSimulation && paymentConfig.provider !== 'razorpay'");
+    expect(trackerSrc).toContain("order.payment_record_status === 'AUTHORIZED'");
+    expect(trackerSrc).toContain('Payment authorized — awaiting webhook confirmation.');
+
+    // Fix 1 (real PostgreSQL): initiatePayment rejects switching provider (mock -> razorpay) with 409
+    if (!dbAvailable) return;
+    const tag = `rzpmis_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    let userId;
+    let customerId;
+    let restUserId;
+    let restaurantId;
+    let orderId;
+    try {
+      const u1 = await db.query(
+        `INSERT INTO users (email, password_hash, full_name, role) VALUES ($1, 'hash', 'Mis Cust', 'customer') RETURNING id`,
+        [`${tag}_c@test.local`]
+      );
+      userId = u1.rows[0].id;
+      const c1 = await db.query(
+        `INSERT INTO customers (user_id, default_address, latitude, longitude) VALUES ($1, 'Addr', 22.46, 88.17) RETURNING id`,
+        [userId]
+      );
+      customerId = c1.rows[0].id;
+      const u2 = await db.query(
+        `INSERT INTO users (email, password_hash, full_name, role) VALUES ($1, 'hash', 'Mis Rest', 'restaurant') RETURNING id`,
+        [`${tag}_r@test.local`]
+      );
+      restUserId = u2.rows[0].id;
+      const r1 = await db.query(
+        `INSERT INTO restaurants (user_id, name, address, latitude, longitude) VALUES ($1, $2, 'Rest', 22.46, 88.17) RETURNING id`,
+        [restUserId, `Mis Rest ${tag}`]
+      );
+      restaurantId = r1.rows[0].id;
+      const o1 = await db.query(
+        `INSERT INTO orders (order_number, customer_id, restaurant_id, status, payment_status, subtotal_cents, delivery_fee_cents, tax_cents, total_cents, delivery_address, delivery_latitude, delivery_longitude)
+         VALUES ($1, $2, $3, 'PLACED', 'PENDING', 10000, 4000, 500, 14500, 'Addr', 22.46, 88.17) RETURNING id`,
+        [`TM-${tag}`, customerId, restaurantId]
+      );
+      orderId = o1.rows[0].id;
+
+      const user = { role: 'customer', customerId };
+      const mockPay = await paymentService.initiatePayment(orderId, user, 'mock');
+      expect(mockPay.provider).toBe('mock');
+
+      await expect(paymentService.initiatePayment(orderId, user, 'razorpay')).rejects.toMatchObject({
+        statusCode: 409,
+        code: 'PAYMENT_PROVIDER_MISMATCH',
+      });
+    } finally {
+      if (orderId) {
+        await db.query('DELETE FROM payments WHERE order_id = $1', [orderId]).catch(() => {});
+        await db.query('DELETE FROM orders WHERE id = $1', [orderId]).catch(() => {});
+      }
+      if (restaurantId) await db.query('DELETE FROM restaurants WHERE id = $1', [restaurantId]).catch(() => {});
+      if (customerId) await db.query('DELETE FROM customers WHERE id = $1', [customerId]).catch(() => {});
+      const uids = [userId, restUserId].filter(Boolean);
+      if (uids.length) await db.query('DELETE FROM users WHERE id = ANY($1::uuid[])', [uids]).catch(() => {});
+    }
+  });
 });

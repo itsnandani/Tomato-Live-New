@@ -392,40 +392,46 @@ export default function OrderTracker({ orderId, socket, role, onClose, onOrderUp
 
           {role === 'customer' && (
             <div className="chip-row" style={{ marginTop: '0.9rem' }}>
-              {order.payment_status !== 'PAID' && order.status !== 'CANCELLED' && (
-                <>
-                  {paymentConfig.razorpayConfigured && (
-                    <button
-                      type="button"
-                      className="btn btn-success btn-sm"
-                      disabled={paying}
-                      onClick={handleRazorpayPay}
-                    >
-                      {paying ? 'Opening Checkout...' : 'Pay with Razorpay'}
-                    </button>
-                  )}
-                  {paymentConfig.allowMockSimulation && (
-                    <>
+              {order.payment_status !== 'PAID' &&
+                order.status !== 'CANCELLED' &&
+                (order.payment_record_status === 'AUTHORIZED' ? (
+                  <div className="alert alert-info small" role="status" style={{ margin: 0 }}>
+                    Payment authorized — awaiting webhook confirmation.
+                  </div>
+                ) : (
+                  <>
+                    {paymentConfig.razorpayConfigured && (
                       <button
                         type="button"
                         className="btn btn-success btn-sm"
                         disabled={paying}
-                        onClick={() => handleSimulatePay('captured')}
+                        onClick={handleRazorpayPay}
                       >
-                        {paying ? 'Processing...' : 'Pay Now (Mock Webhook)'}
+                        {paying ? 'Opening Checkout...' : 'Pay with Razorpay'}
                       </button>
-                      <button
-                        type="button"
-                        className="btn btn-danger btn-sm"
-                        disabled={paying}
-                        onClick={() => handleSimulatePay('failed')}
-                      >
-                        Simulate Fail
-                      </button>
-                    </>
-                  )}
-                </>
-              )}
+                    )}
+                    {paymentConfig.allowMockSimulation && paymentConfig.provider !== 'razorpay' && (
+                      <>
+                        <button
+                          type="button"
+                          className="btn btn-success btn-sm"
+                          disabled={paying}
+                          onClick={() => handleSimulatePay('captured')}
+                        >
+                          {paying ? 'Processing...' : 'Pay Now (Mock Webhook)'}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-danger btn-sm"
+                          disabled={paying}
+                          onClick={() => handleSimulatePay('failed')}
+                        >
+                          Simulate Fail
+                        </button>
+                      </>
+                    )}
+                  </>
+                ))}
               {['PLACED', 'CONFIRMED'].includes(order.status) && (
                 <button type="button" className="btn btn-secondary btn-sm" onClick={handleCancel}>
                   Cancel Order

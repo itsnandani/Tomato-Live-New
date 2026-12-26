@@ -325,7 +325,14 @@ async function initiatePayment(orderId, user, requestedProvider) {
 
   const existing = await query('SELECT * FROM payments WHERE order_id = $1', [orderId]);
   if (existing.rowCount > 0) {
-    return existing.rows[0];
+    const existingPayment = existing.rows[0];
+    if (String(existingPayment.provider).toLowerCase() !== provider) {
+      throw conflict(
+        `Payment for this order was already initiated with provider '${existingPayment.provider}'`,
+        'PAYMENT_PROVIDER_MISMATCH'
+      );
+    }
+    return existingPayment;
   }
 
   let providerPaymentId;
@@ -594,6 +601,17 @@ async function processPaymentWebhook({
   }
 
   const bodyBuffer = rawBody;
+  if (
+    normalizedProvider === 'razorpay' &&
+    config.isProduction &&
+    !config.payment.razorpay.webhookSecret
+  ) {
+    throw new AppError(
+      'Razorpay webhook secret is not configured (set RAZORPAY_WEBHOOK_SECRET)',
+      503,
+      'RAZORPAY_WEBHOOK_NOT_CONFIGURED'
+    );
+  }
   const webhookSecret =
     normalizedProvider === 'razorpay' && config.payment.razorpay.webhookSecret
       ? config.payment.razorpay.webhookSecret
@@ -836,6 +854,11 @@ async function processPaymentWebhook({
  * Dev/mock helper that signs and feeds a simulated payment event through the EXACT same webhook pipeline.
  */
 async function simulateMockWebhook(orderId, user, outcome = 'captured') {
+  if (config.isProduction && String(config.payment.provider).toLowerCase() === 'razorpay') {
+    throw forbidden(
+      'Mock payment simulation is disabled when PAYMENT_PROVIDER=razorpay in production'
+    );
+  }
   if (!config.payment.allowMockSimulation) {
     throw forbidden('Mock payment simulation is disabled in this environment');
   }
