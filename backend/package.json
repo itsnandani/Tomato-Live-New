@@ -9,6 +9,7 @@
     "db:check": "node src/utils/check-db.js",
     "migrate": "node src/utils/migrate.js",
     "seed": "node src/utils/seed.js",
+    "simulate:dispatch": "node scripts/simulate-dispatch.js",
     "test": "jest --runInBand --forceExit",
     "test:watch": "jest --runInBand --watch"
   },
