@@ -100,24 +100,40 @@ async function setRiderAvailability(riderId, isAvailable) {
 }
 
 async function getRiderProfile(riderId) {
+  const thresholdSeconds = config.dispatch.riderOfflineThresholdSeconds;
   const res = await query(
-    `SELECT rd.*, u.full_name, u.email, u.phone
+    `SELECT rd.*, u.full_name, u.email, u.phone,
+            (
+              rd.is_online = TRUE
+              AND rd.last_location_at IS NOT NULL
+              AND rd.last_location_at >= NOW() - make_interval(secs => $2)
+            ) AS effective_online,
+            CASE
+              WHEN rd.last_location_at IS NOT NULL
+                THEN GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (NOW() - rd.last_location_at))))::int
+              ELSE NULL
+            END AS last_location_age_seconds,
+            (
+              SELECT COUNT(*)::int FROM dispatch_offers po
+              WHERE po.rider_id = rd.id
+                AND po.status = 'PENDING'
+                AND po.expires_at > NOW()
+            ) AS pending_offer_count
      FROM riders rd
      JOIN users u ON u.id = rd.user_id
      WHERE rd.id = $1`,
-    [riderId]
+    [riderId, thresholdSeconds]
   );
   if (res.rowCount === 0) {
     throw notFound('Rider profile not found');
   }
   const rider = res.rows[0];
-  const thresholdMs = config.dispatch.riderOfflineThresholdSeconds * 1000;
-  const lastSeenMs = rider.last_location_at ? new Date(rider.last_location_at).getTime() : 0;
-  const isRecentlySeen = lastSeenMs > 0 && Date.now() - lastSeenMs <= thresholdMs;
 
   return {
     ...rider,
-    effective_online: Boolean(rider.is_online && isRecentlySeen),
+    effective_online: Boolean(rider.effective_online),
+    pending_offer_count: Number(rider.pending_offer_count || 0),
+    offline_threshold_seconds: thresholdSeconds,
   };
 }
 

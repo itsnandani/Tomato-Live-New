@@ -1,5 +1,11 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useRef } from 'react';
 import { apiFetch, formatINR } from '../services/api';
+import {
+  HEARTBEAT_INTERVAL_MS,
+  hasValidCoordinates,
+  formatLastPingAge,
+  startRiderHeartbeat,
+} from '../services/riderHeartbeat';
 
 const RIDER_NEXT = {
   ASSIGNED: { status: 'PICKED_UP', label: 'Mark Picked Up' },
@@ -11,13 +17,18 @@ export default function RiderDashboard({ socket }) {
   const [profile, setProfile] = useState(null);
   const [offers, setOffers] = useState([]);
   const [orders, setOrders] = useState([]);
-  const [lat, setLat] = useState('12.9765');
-  const [lng, setLng] = useState('77.6400');
+  const [lat, setLat] = useState('');
+  const [lng, setLng] = useState('');
   const [error, setError] = useState('');
+  const [heartbeatError, setHeartbeatError] = useState('');
   const [msg, setMsg] = useState('');
   const [nowTick, setNowTick] = useState(Date.now());
+  const pingInFlightRef = useRef(false);
+  const coordsInitializedRef = useRef(false);
+  const latestCoordsRef = useRef({ latitude: null, longitude: null });
+  const latestAvailableRef = useRef(false);
 
-  const loadAll = useCallback(async () => {
+  const loadAll = useCallback(async ({ syncInputs = false } = {}) => {
     try {
       const [pRes, oRes, dRes] = await Promise.all([
         apiFetch('/api/riders/me'),
@@ -27,18 +38,33 @@ export default function RiderDashboard({ socket }) {
       setProfile(pRes.data);
       setOffers(oRes.data);
       setOrders(dRes.data);
-      if (pRes.data.current_latitude != null) setLat(String(pRes.data.current_latitude));
-      if (pRes.data.current_longitude != null) setLng(String(pRes.data.current_longitude));
+      if (hasValidCoordinates(pRes.data.current_latitude, pRes.data.current_longitude)) {
+        const nextLat = String(pRes.data.current_latitude);
+        const nextLng = String(pRes.data.current_longitude);
+        // Never overwrite manual coordinate inputs during background auto-heartbeat refreshes.
+        if (syncInputs || !coordsInitializedRef.current) {
+          setLat(nextLat);
+          setLng(nextLng);
+          coordsInitializedRef.current = true;
+        }
+        latestCoordsRef.current = {
+          latitude: Number(pRes.data.current_latitude),
+          longitude: Number(pRes.data.current_longitude),
+        };
+      } else {
+        latestCoordsRef.current = { latitude: null, longitude: null };
+      }
+      latestAvailableRef.current = Boolean(pRes.data.is_available);
     } catch (err) {
       setError(err.message);
     }
   }, []);
 
   useEffect(() => {
-    loadAll();
+    loadAll({ syncInputs: true });
   }, [loadAll]);
 
-  // Countdown timer tick for 30s offers
+  // Countdown timer tick for 30s offers and last GPS ping age
   useEffect(() => {
     const t = setInterval(() => setNowTick(Date.now()), 1000);
     return () => clearInterval(t);
@@ -46,7 +72,7 @@ export default function RiderDashboard({ socket }) {
 
   useEffect(() => {
     if (!socket) return undefined;
-    const refresh = () => loadAll();
+    const refresh = () => loadAll({ syncInputs: false });
     socket.on('connect', refresh);
     socket.on('dispatch:offer', refresh);
     socket.on('dispatch:expired', refresh);
@@ -59,34 +85,109 @@ export default function RiderDashboard({ socket }) {
     };
   }, [socket, loadAll]);
 
-  const sendLocation = async (nextLat, nextLng) => {
-    setError('');
-    setMsg('');
-    try {
-      await apiFetch('/api/riders/location', {
-        method: 'POST',
-        body: JSON.stringify({
+  const sendLocation = useCallback(
+    async (nextLat, nextLng, { isAuto = false, rethrow = false } = {}) => {
+      if (!hasValidCoordinates(nextLat, nextLng)) {
+        if (!isAuto) {
+          setError('Enter valid latitude (-90 to 90) and longitude (-180 to 180) first.');
+        }
+        return;
+      }
+      if (pingInFlightRef.current) return;
+
+      pingInFlightRef.current = true;
+      if (!isAuto) {
+        setError('');
+        setMsg('');
+      }
+      try {
+        // Automatic heartbeats MUST omit isAvailable so an in-flight ping can never
+        // overwrite a concurrent Pause Availability action on the backend.
+        const payload = {
           latitude: Number(nextLat),
           longitude: Number(nextLng),
-          isAvailable: profile?.is_available ?? true,
-        }),
-      });
-      setMsg(`GPS updated (${Number(nextLat).toFixed(4)}, ${Number(nextLng).toFixed(4)})`);
-      await loadAll();
-    } catch (err) {
-      setError(err.message);
-    }
-  };
+          ...(isAuto ? {} : { isAvailable: latestAvailableRef.current }),
+        };
+        await apiFetch('/api/riders/location', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        });
+        latestCoordsRef.current = { latitude: Number(nextLat), longitude: Number(nextLng) };
+        if (isAuto) {
+          setHeartbeatError('');
+        } else {
+          coordsInitializedRef.current = true;
+          setMsg(`GPS updated (${Number(nextLat).toFixed(4)}, ${Number(nextLng).toFixed(4)})`);
+        }
+        await loadAll({ syncInputs: !isAuto });
+      } catch (err) {
+        if (isAuto) {
+          if (rethrow) throw err;
+          setHeartbeatError(
+            `Auto GPS heartbeat failed: ${err.message || 'Unable to update GPS location.'}`
+          );
+        } else {
+          setError(err.message || 'Unable to update GPS location.');
+        }
+      } finally {
+        pingInFlightRef.current = false;
+      }
+    },
+    [loadAll]
+  );
+
+  // Automatic GPS heartbeat every 25s while Available and real saved coordinates exist,
+  // plus immediate recovery ping when returning to a visible browser tab.
+  const hasConfirmedCoords = Boolean(
+    profile && hasValidCoordinates(profile.current_latitude, profile.current_longitude)
+  );
+  const heartbeatActive = Boolean(profile?.is_available && hasConfirmedCoords);
+
+  useEffect(() => {
+    if (!heartbeatActive) return undefined;
+    const stopHeartbeat = startRiderHeartbeat({
+      intervalMs: HEARTBEAT_INTERVAL_MS,
+      isEnabled: () => latestAvailableRef.current,
+      getCoords: () => latestCoordsRef.current,
+      sendPing: (nextLat, nextLng) =>
+        sendLocation(nextLat, nextLng, { isAuto: true, rethrow: true }),
+      onError: (err) => {
+        setHeartbeatError(
+          `Auto GPS heartbeat failed: ${err?.message || 'Unable to update GPS location.'}`
+        );
+      },
+    });
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState !== 'visible') return;
+      if (!latestAvailableRef.current) return;
+      const coords = latestCoordsRef.current;
+      if (!hasValidCoordinates(coords.latitude, coords.longitude)) return;
+      sendLocation(coords.latitude, coords.longitude, { isAuto: true });
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      stopHeartbeat();
+    };
+  }, [heartbeatActive, sendLocation]);
 
   const toggleAvailability = async () => {
     setError('');
+    const nextAvailable = !profile.is_available;
+    if (!nextAvailable) {
+      // Immediately gate auto-heartbeat triggers while PATCH is in-flight
+      latestAvailableRef.current = false;
+    }
     try {
       await apiFetch('/api/riders/availability', {
         method: 'PATCH',
-        body: JSON.stringify({ isAvailable: !profile.is_available }),
+        body: JSON.stringify({ isAvailable: nextAvailable }),
       });
-      await loadAll();
+      await loadAll({ syncInputs: false });
     } catch (err) {
+      latestAvailableRef.current = Boolean(profile.is_available);
       setError(err.message);
     }
   };
@@ -97,10 +198,10 @@ export default function RiderDashboard({ socket }) {
     try {
       await apiFetch(`/api/dispatch/offers/${offerId}/${action}`, { method: 'POST' });
       setMsg(action === 'accept' ? 'Offer accepted! Order assigned to you.' : 'Offer rejected.');
-      await loadAll();
+      await loadAll({ syncInputs: false });
     } catch (err) {
       setError(err.message);
-      await loadAll();
+      await loadAll({ syncInputs: false });
     }
   };
 
@@ -113,7 +214,7 @@ export default function RiderDashboard({ socket }) {
         body: JSON.stringify({ status }),
       });
       setMsg(`Order moved to ${status}`);
-      await loadAll();
+      await loadAll({ syncInputs: false });
     } catch (err) {
       setError(err.message);
     }
@@ -121,9 +222,15 @@ export default function RiderDashboard({ socket }) {
 
   if (!profile) return <div className="card spinner">Loading rider dashboard...</div>;
 
+  const thresholdSeconds = profile.offline_threshold_seconds || 60;
+  const pendingOfferCount =
+    typeof profile.pending_offer_count === 'number' ? profile.pending_offer_count : offers.length;
+  const isStaleWhileAvailable = Boolean(profile.is_available && !profile.effective_online);
+
   return (
     <div>
       {error && <div className="alert alert-error">{error}</div>}
+      {heartbeatError && <div className="alert alert-error">{heartbeatError}</div>}
       {msg && <div className="alert alert-success">{msg}</div>}
 
       <div className="grid-2" style={{ marginBottom: '1.25rem' }}>
@@ -132,18 +239,29 @@ export default function RiderDashboard({ socket }) {
             <div>
               <h2 className="section-title">Rider Console</h2>
               <p className="muted small">
-                {profile.vehicle_type} · Capacity {profile.active_order_count}/{profile.max_active_orders}
+                {profile.vehicle_type} · Active capacity {profile.active_order_count}/{profile.max_active_orders} · Pending offers {pendingOfferCount}
+              </p>
+              <p className="muted small" style={{ marginTop: '0.25rem' }}>
+                Last GPS ping: {formatLastPingAge(profile.last_location_at, nowTick)}
+                {heartbeatActive ? ` · Auto-heartbeat every ${HEARTBEAT_INTERVAL_MS / 1000}s` : ''}
               </p>
             </div>
             <div className="chip-row">
               <span className={`badge ${profile.effective_online ? 'badge-veg' : 'badge-nonveg'}`}>
-                {profile.effective_online ? 'Online' : 'Offline (>60s)'}
+                {profile.effective_online ? 'Online' : `Offline (>${thresholdSeconds}s)`}
               </span>
               <span className={`badge ${profile.is_available ? 'badge-status-assigned' : 'badge-status-cancelled'}`}>
                 {profile.is_available ? 'Available' : 'Paused'}
               </span>
             </div>
           </div>
+          {isStaleWhileAvailable && (
+            <p className="small" style={{ color: 'var(--danger, #b91c1c)', marginBottom: '0.6rem' }}>
+              {hasConfirmedCoords
+                ? `GPS heartbeat is stale (>${thresholdSeconds}s). Send a GPS ping or wait for auto-heartbeat to receive offers.`
+                : 'No GPS coordinates recorded yet. Enter coordinates or click Use My GPS to go online.'}
+            </p>
+          )}
           <button type="button" className="btn btn-secondary btn-sm" onClick={toggleAvailability}>
             {profile.is_available ? 'Pause Availability' : 'Go Available'}
           </button>
@@ -158,7 +276,7 @@ export default function RiderDashboard({ socket }) {
               step="any"
               value={lat}
               onChange={(e) => setLat(e.target.value)}
-              placeholder="Latitude"
+              placeholder="Latitude (e.g. 22.4580)"
             />
             <input
               className="input"
@@ -166,7 +284,7 @@ export default function RiderDashboard({ socket }) {
               step="any"
               value={lng}
               onChange={(e) => setLng(e.target.value)}
-              placeholder="Longitude"
+              placeholder="Longitude (e.g. 88.1700)"
             />
           </div>
           <div className="chip-row" style={{ marginTop: '0.6rem' }}>
@@ -189,7 +307,7 @@ export default function RiderDashboard({ socket }) {
                     setLng(nextLng);
                     sendLocation(nextLat, nextLng);
                   },
-                  () => setError('Location permission denied — use manual coordinates or Simulate Step.')
+                  () => setError('Location permission denied — enter manual coordinates and send a ping.')
                 );
               }}
             >
@@ -198,7 +316,12 @@ export default function RiderDashboard({ socket }) {
             <button
               type="button"
               className="btn btn-secondary btn-sm"
+              disabled={!hasValidCoordinates(lat, lng)}
               onClick={() => {
+                if (!hasValidCoordinates(lat, lng)) {
+                  setError('Enter valid coordinates or use GPS before simulating a step.');
+                  return;
+                }
                 const nextLat = (Number(lat) + 0.0012).toFixed(6);
                 const nextLng = (Number(lng) + 0.0008).toFixed(6);
                 setLat(nextLat);

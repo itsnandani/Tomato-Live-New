@@ -22,10 +22,18 @@ function configureDispatchHooks({ queue, socket }) {
   if (socket) socketHooks = { ...socketHooks, ...socket };
 }
 
+// Cooldown (seconds) before a rider whose offer EXPIRED can be retried on the same order.
+// Gives immediate failover to other eligible riders while preventing permanent order stranding
+// in single-rider/low-density zones. Expired riders remain deprioritized behind fresh riders.
+// Explicit REJECTED offers are never retried, and live PENDING offers are always excluded.
+const EXPIRED_OFFER_COOLDOWN_SECONDS = 60;
+
 /**
- * Find the nearest eligible rider for a restaurant location, excluding riders
- * who already rejected, expired, or hold a pending offer on this order, and
- * respecting both committed active_order_count and currently active pending offers.
+ * Find the nearest eligible rider for a restaurant location.
+ * - Always excludes riders with explicit REJECTED or live PENDING offers on this order.
+ * - Excludes EXPIRED riders only during a 60s cooldown so immediate failover picks another rider,
+ *   then allows them back as a deprioritized fallback when no fresh rider is available.
+ * - Respects both committed active_order_count and unexpired pending offers.
  * Uses DB-side Haversine ordering with LIMIT 1 and FOR UPDATE OF rd SKIP LOCKED
  * so each concurrent dispatch locks ONLY the single chosen rider row instead of
  * locking the entire eligible rider table.
@@ -72,7 +80,13 @@ async function findNearestEligibleRider(
          SELECT 1 FROM dispatch_offers dof
          WHERE dof.order_id = $2
            AND dof.rider_id = rd.id
-           AND dof.status IN ('REJECTED', 'EXPIRED', 'PENDING')
+           AND (
+             dof.status IN ('REJECTED', 'PENDING')
+             OR (
+               dof.status = 'EXPIRED'
+               AND COALESCE(dof.responded_at, dof.expires_at, dof.created_at) >= NOW() - make_interval(secs => $7)
+             )
+           )
        )
        AND (
          rd.active_order_count + (
@@ -95,10 +109,19 @@ async function findNearestEligibleRider(
            )
          )
        ) <= $5::double precision
-     ORDER BY distance_km ASC, rd.active_order_count ASC, rd.id ASC
+     ORDER BY
+       EXISTS (
+         SELECT 1 FROM dispatch_offers ex_r
+         WHERE ex_r.order_id = $2
+           AND ex_r.rider_id = rd.id
+           AND ex_r.status = 'EXPIRED'
+       ) ASC,
+       distance_km ASC,
+       rd.active_order_count ASC,
+       rd.id ASC
      LIMIT 1
      FOR UPDATE OF rd SKIP LOCKED`,
-    [thresholdSeconds, orderId, restLat, restLng, maxRadiusKm, excludedRiderIds]
+    [thresholdSeconds, orderId, restLat, restLng, maxRadiusKm, excludedRiderIds, EXPIRED_OFFER_COOLDOWN_SECONDS]
   );
 
   if (ridersRes.rowCount === 0) return null;
@@ -625,7 +648,13 @@ async function sweepReadyOrdersForDispatch({ limit = 25, minAgeSeconds = 15 } = 
              SELECT 1 FROM dispatch_offers ex
              WHERE ex.order_id = o.id
                AND ex.rider_id = rd.id
-               AND ex.status IN ('REJECTED', 'EXPIRED', 'PENDING')
+               AND (
+                 ex.status IN ('REJECTED', 'PENDING')
+                 OR (
+                   ex.status = 'EXPIRED'
+                   AND COALESCE(ex.responded_at, ex.expires_at, ex.created_at) >= NOW() - make_interval(secs => $5)
+                 )
+               )
            )
            AND (
              rd.active_order_count + (
@@ -651,7 +680,7 @@ async function sweepReadyOrdersForDispatch({ limit = 25, minAgeSeconds = 15 } = 
        )
      ORDER BY o.updated_at ASC
      LIMIT $4`,
-    [safeMinAge, thresholdSeconds, maxRadiusKm, safeLimit]
+    [safeMinAge, thresholdSeconds, maxRadiusKm, safeLimit, EXPIRED_OFFER_COOLDOWN_SECONDS]
   );
 
   let offersCreated = 0;
