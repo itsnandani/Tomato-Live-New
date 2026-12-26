@@ -239,6 +239,9 @@ async function main() {
 
   if (usingRemoteUrls) {
     targetUrls = [...opts.targetUrls];
+    if (opts.withRedis) {
+      await redis.initRedis();
+    }
   } else if (opts.instances > 0) {
     const basePort = 5610;
     for (let i = 0; i < opts.instances; i += 1) {

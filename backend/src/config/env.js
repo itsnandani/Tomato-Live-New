@@ -104,6 +104,11 @@ const redisUrl = rawRedisUrl || 'redis://localhost:6379';
 const databaseUrlIssue = rawDatabaseUrl ? diagnoseDatabaseUrl(rawDatabaseUrl) : null;
 const redisUrlIssue = rawRedisUrl ? diagnoseRedisUrl(rawRedisUrl) : null;
 
+function parsePositiveInt(raw, fallback) {
+  const n = Number(raw);
+  return Number.isInteger(n) && n > 0 ? n : fallback;
+}
+
 const config = {
   nodeEnv,
   isProduction,
@@ -192,6 +197,15 @@ const config = {
 
   eval: {
     enabled: process.env.ENABLE_EVAL_ACTORS === 'true',
+  },
+
+  // Production defaults remain strict (500 API / 20 register / 10 login per 15m).
+  // Explicit positive-integer env overrides allow isolated staging load tests without weakening production.
+  rateLimit: {
+    windowMs: parsePositiveInt(process.env.RATE_LIMIT_WINDOW_MS, 15 * 60 * 1000),
+    apiMax: parsePositiveInt(process.env.RATE_LIMIT_API_MAX, 500),
+    registerMax: parsePositiveInt(process.env.RATE_LIMIT_REGISTER_MAX, 20),
+    loginMax: parsePositiveInt(process.env.RATE_LIMIT_LOGIN_MAX, 10),
   },
 };
 

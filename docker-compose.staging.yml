@@ -1,8 +1,41 @@
-# Isolated Multi-Instance Staging Blueprint for 50,000 Orders/Day Load Verification
+# Isolated Multi-Instance Staging Blueprint for Tomato Live
 # Usage:
 #   docker compose -f docker-compose.staging.yml up --build -d
-#   node backend/scripts/load-test-50k.js --target-urls=http://127.0.0.1:5080 --orders=2000 --riders=400 --mode=profile --include-mixed-traffic
-# Never point this compose file at production databases, Redis, or live payment keys.
+#   docker compose -f docker-compose.staging.yml --profile loadtest run --rm load-test
+#
+# Never point this compose file at production databases, Redis, or live payment credentials.
+# Optional overrides can be placed in a local untracked `.env.staging` file passed via `--env-file`.
+
+x-backend-env: &backend-env
+  NODE_ENV: production
+  PORT: "5001"
+  PUBLIC_API_URL: ${STAGING_PUBLIC_API_URL:-http://127.0.0.1:5080}
+  CORS_ORIGIN: ${STAGING_CORS_ORIGIN:-http://127.0.0.1:5080}
+  DATABASE_URL: postgresql://postgres:${STAGING_POSTGRES_PASSWORD:-staging_local_only_password}@pgbouncer:5432/tomato_live_staging
+  PG_POOL_MAX: "20"
+  PG_SSL: "false"
+  PG_CONNECT_TIMEOUT_MS: "15000"
+  REDIS_URL: redis://redis:6379
+  REDIS_ENABLED: "true"
+  REDIS_TLS: "false"
+  JWT_SECRET: ${STAGING_JWT_SECRET:-staging_only_jwt_secret_local_only_min_32_chars}
+  PAYMENT_WEBHOOK_SECRET: ${STAGING_PAYMENT_WEBHOOK_SECRET:-staging_only_webhook_secret_local_only}
+  PAYMENT_PROVIDER: ${STAGING_PAYMENT_PROVIDER:-mock}
+  PAYMENT_CURRENCY: INR
+  ALLOW_MOCK_PAYMENT_SIMULATION: "true"
+  DISPATCH_SWEEP_INTERVAL_MS: "15000"
+  # Staging-only rate-limit overrides so load tests from a single generator IP do not trigger 429s.
+  # Production defaults (500 API / 20 register / 10 login per 15m) remain unchanged in code.
+  RATE_LIMIT_API_MAX: ${STAGING_RATE_LIMIT_API_MAX:-20000}
+  RATE_LIMIT_REGISTER_MAX: ${STAGING_RATE_LIMIT_REGISTER_MAX:-2000}
+  RATE_LIMIT_LOGIN_MAX: ${STAGING_RATE_LIMIT_LOGIN_MAX:-100}
+
+x-backend-healthcheck: &backend-healthcheck
+  test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:5001/health | grep -q '\"status\":\"ok\"'"]
+  interval: 10s
+  timeout: 3s
+  start_period: 20s
+  retries: 5
 
 services:
   postgres:
@@ -10,7 +43,7 @@ services:
     environment:
       POSTGRES_DB: tomato_live_staging
       POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: staging_local_only_password
+      POSTGRES_PASSWORD: ${STAGING_POSTGRES_PASSWORD:-staging_local_only_password}
     command: ["postgres", "-c", "max_connections=200", "-c", "shared_buffers=512MB"]
     volumes:
       - tomato_staging_pgdata:/var/lib/postgresql/data
@@ -21,21 +54,27 @@ services:
       retries: 10
 
   pgbouncer:
-    image: edoburu/pgbouncer:latest
+    image: edoburu/pgbouncer:v1.24.1-p1
     environment:
       DB_USER: postgres
-      DB_PASSWORD: staging_local_only_password
+      DB_PASSWORD: ${STAGING_POSTGRES_PASSWORD:-staging_local_only_password}
       DB_HOST: postgres
-      DB_PORT: 5432
+      DB_PORT: "5432"
       DB_NAME: tomato_live_staging
       POOL_MODE: transaction
-      MAX_CLIENT_CONN: 500
-      DEFAULT_POOL_SIZE: 40
+      AUTH_TYPE: scram-sha-256
+      MAX_CLIENT_CONN: "500"
+      DEFAULT_POOL_SIZE: "40"
     depends_on:
       postgres:
         condition: service_healthy
     ports:
       - "127.0.0.1:6432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 5432 || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
 
   redis:
     image: redis:7-alpine
@@ -48,57 +87,90 @@ services:
       timeout: 3s
       retries: 10
 
-  backend-1:
+  # Dedicated one-time migration service: runs directly against PostgreSQL before any backend starts.
+  migrate:
     build: ./backend
+    command: ["node", "src/utils/migrate.js"]
+    restart: "no"
     environment:
       NODE_ENV: production
-      PORT: 5001
-      DATABASE_URL: postgresql://postgres:staging_local_only_password@pgbouncer:5432/tomato_live_staging
-      PG_POOL_MAX: 20
-      REDIS_URL: redis://redis:6379
-      REDIS_ENABLED: "true"
-      JWT_SECRET: staging_only_jwt_secret_replace_for_real_staging_min_32_chars
-      PAYMENT_WEBHOOK_SECRET: staging_only_webhook_secret_replace_for_real_staging
-      PAYMENT_PROVIDER: mock
-      ALLOW_MOCK_PAYMENT_SIMULATION: "true"
-      DISPATCH_SWEEP_INTERVAL_MS: 15000
-      CORS_ORIGIN: http://127.0.0.1:5080
+      DATABASE_URL: postgresql://postgres:${STAGING_POSTGRES_PASSWORD:-staging_local_only_password}@postgres:5432/tomato_live_staging
+      PG_SSL: "false"
+      PG_CONNECT_TIMEOUT_MS: "15000"
+      REDIS_ENABLED: "false"
+      JWT_SECRET: ${STAGING_JWT_SECRET:-staging_only_jwt_secret_local_only_min_32_chars}
+      PAYMENT_WEBHOOK_SECRET: ${STAGING_PAYMENT_WEBHOOK_SECRET:-staging_only_webhook_secret_local_only}
     depends_on:
+      postgres:
+        condition: service_healthy
+
+  backend-1:
+    build: ./backend
+    environment: *backend-env
+    healthcheck: *backend-healthcheck
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
       pgbouncer:
-        condition: service_started
+        condition: service_healthy
       redis:
         condition: service_healthy
 
   backend-2:
     build: ./backend
-    environment:
-      NODE_ENV: production
-      PORT: 5001
-      DATABASE_URL: postgresql://postgres:staging_local_only_password@pgbouncer:5432/tomato_live_staging
-      PG_POOL_MAX: 20
-      REDIS_URL: redis://redis:6379
-      REDIS_ENABLED: "true"
-      JWT_SECRET: staging_only_jwt_secret_replace_for_real_staging_min_32_chars
-      PAYMENT_WEBHOOK_SECRET: staging_only_webhook_secret_replace_for_real_staging
-      PAYMENT_PROVIDER: mock
-      ALLOW_MOCK_PAYMENT_SIMULATION: "true"
-      DISPATCH_SWEEP_INTERVAL_MS: 15000
-      CORS_ORIGIN: http://127.0.0.1:5080
+    environment: *backend-env
+    healthcheck: *backend-healthcheck
     depends_on:
+      migrate:
+        condition: service_completed_successfully
       pgbouncer:
-        condition: service_started
+        condition: service_healthy
       redis:
         condition: service_healthy
 
   nginx:
     image: nginx:alpine
     depends_on:
-      - backend-1
-      - backend-2
+      backend-1:
+        condition: service_healthy
+      backend-2:
+        condition: service_healthy
     ports:
       - "127.0.0.1:5080:80"
     volumes:
       - ./nginx.staging.conf:/etc/nginx/conf.d/default.conf:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1/health | grep -q '\"status\":\"ok\"'"]
+      interval: 10s
+      timeout: 3s
+      start_period: 10s
+      retries: 5
+
+  # On-demand load generator sharing the exact staging secrets, Redis URL, and Nginx endpoint.
+  # Run a smoke test first:
+  #   docker compose -f docker-compose.staging.yml --profile loadtest run --rm load-test node scripts/load-test-50k.js --target-urls=http://nginx --allow-remote-staging --orders=20 --riders=15 --capacity=2 --concurrency=4 --mode=burst --include-mixed-traffic --with-redis
+  load-test:
+    build: ./backend
+    profiles: ["loadtest"]
+    restart: "no"
+    environment:
+      <<: *backend-env
+      NODE_ENV: test
+    command:
+      - node
+      - scripts/load-test-50k.js
+      - --target-urls=http://nginx
+      - --allow-remote-staging
+      - --orders=200
+      - --riders=120
+      - --capacity=2
+      - --concurrency=12
+      - --mode=profile
+      - --include-mixed-traffic
+      - --with-redis
+    depends_on:
+      nginx:
+        condition: service_healthy
 
 volumes:
   tomato_staging_pgdata:

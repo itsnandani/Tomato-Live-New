@@ -201,6 +201,13 @@ describe('RedisRateLimitStore & login brute-force protection', () => {
     expect(otherEmail.status).toBe(401);
   });
 
+  it('keeps strict default rate-limit thresholds in config', () => {
+    expect(config.rateLimit.apiMax).toBe(500);
+    expect(config.rateLimit.registerMax).toBe(20);
+    expect(config.rateLimit.loginMax).toBe(10);
+    expect(config.rateLimit.windowMs).toBe(15 * 60 * 1000);
+  });
+
   itRedis('executes atomic Lua INCR+PEXPIRE+PTTL script against real local Redis', async () => {
     const prefix = `rl:jest:${Date.now()}:`;
     const key = 'ip:email';

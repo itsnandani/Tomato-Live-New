@@ -136,8 +136,8 @@ function createLimiter({ prefix, windowMs, max, code, message, keyGenerator, ski
 function createApiLimiter(opts = {}) {
   return createLimiter({
     prefix: 'rl:api:',
-    windowMs: opts.windowMs || 15 * 60 * 1000,
-    max: opts.max || 500,
+    windowMs: opts.windowMs || config.rateLimit.windowMs,
+    max: opts.max || config.rateLimit.apiMax,
     code: 'RATE_LIMITED',
     message: 'Too many requests, please try again later.',
     getClient: opts.getClient,
@@ -147,8 +147,8 @@ function createApiLimiter(opts = {}) {
 function createAuthLoginLimiter(opts = {}) {
   return createLimiter({
     prefix: 'rl:login:',
-    windowMs: opts.windowMs || 15 * 60 * 1000,
-    max: opts.max || 10,
+    windowMs: opts.windowMs || config.rateLimit.windowMs,
+    max: opts.max || config.rateLimit.loginMax,
     code: 'LOGIN_RATE_LIMITED',
     message: 'Too many failed login attempts. Please wait before trying again.',
     skipSuccessfulRequests: true,
@@ -161,8 +161,8 @@ function createAuthLoginLimiter(opts = {}) {
 function createAuthRegisterLimiter(opts = {}) {
   return createLimiter({
     prefix: 'rl:register:',
-    windowMs: opts.windowMs || 15 * 60 * 1000,
-    max: opts.max || 20,
+    windowMs: opts.windowMs || config.rateLimit.windowMs,
+    max: opts.max || config.rateLimit.registerMax,
     code: 'RATE_LIMITED',
     message: 'Too many registration attempts, please try again later.',
     getClient: opts.getClient,
