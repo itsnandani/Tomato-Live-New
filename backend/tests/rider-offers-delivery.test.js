@@ -29,6 +29,7 @@ describe('Frontend riderOffers helper & RiderDashboard wiring', () => {
       import assert from 'node:assert/strict';
       import {
         OFFER_POLL_INTERVAL_MS,
+        formatLoadErrors,
         normalizeOfferPayload,
         mergeIncomingOffer,
         removeOfferById,
@@ -36,6 +37,21 @@ describe('Frontend riderOffers helper & RiderDashboard wiring', () => {
       } from ${JSON.stringify(RIDER_OFFERS_URL)};
 
       assert.equal(OFFER_POLL_INTERVAL_MS, 5000);
+
+      // formatLoadErrors deduplication & recovery clearing
+      assert.equal(formatLoadErrors([]), '');
+      assert.equal(formatLoadErrors(null), '');
+      assert.equal(formatLoadErrors(['', '   ', null]), '');
+      assert.equal(formatLoadErrors(['Failed to fetch']), 'Failed to fetch');
+      assert.equal(formatLoadErrors(['Failed to fetch', 'Failed to fetch']), 'Failed to fetch');
+      assert.equal(
+        formatLoadErrors(['Unable to load rider profile.', 'Unable to load assigned deliveries.']),
+        'Unable to load rider profile. · Unable to load assigned deliveries.'
+      );
+      assert.equal(
+        formatLoadErrors(['Failed to fetch', '  Failed to fetch  ', 'Orders unavailable']),
+        'Failed to fetch · Orders unavailable'
+      );
 
       // Missing id rejected
       assert.equal(normalizeOfferPayload(null), null);
@@ -214,6 +230,16 @@ describe('Frontend riderOffers helper & RiderDashboard wiring', () => {
     expect(src).toContain('removeOfferById(prev, offerId)');
     expect(src).toContain('/api/dispatch/offers/${offerId}/${action}');
     expect(src).toContain('() => loadAll({ syncInputs: false })');
+    expect(src).toContain("const [loadError, setLoadError] = useState('')");
+    expect(src).toContain('setLoadError(formatLoadErrors(errors))');
+    expect(src).toContain('{loadError && <div className="alert alert-error">{loadError}</div>}');
+    expect(src).toContain('{error && <div className="alert alert-error">{error}</div>}');
+    expect(src).toContain('{heartbeatError && <div className="alert alert-error">{heartbeatError}</div>}');
+    expect(src).toContain('{offersError && <div className="alert alert-error">{offersError}</div>}');
+    // Ensure loadAll never overwrites or clears manual action error state
+    const loadAllBlock = src.match(/const loadAll = useCallback\([\s\S]*?\n  \}, \[\]\);/);
+    expect(loadAllBlock).not.toBeNull();
+    expect(loadAllBlock[0]).not.toContain('setError(');
   });
 });
 

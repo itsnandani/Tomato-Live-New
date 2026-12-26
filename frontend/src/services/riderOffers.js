@@ -1,6 +1,16 @@
 export const OFFER_POLL_INTERVAL_MS = 5000;
 
 /**
+ * Deduplicate identical non-empty error messages and join distinct ones with " · ".
+ * Returns '' when no errors remain so stale load banners can be cleared cleanly.
+ */
+export function formatLoadErrors(errors) {
+  if (!Array.isArray(errors) || errors.length === 0) return '';
+  const unique = [...new Set(errors.map((m) => (typeof m === 'string' ? m.trim() : '')).filter(Boolean))];
+  return unique.join(' · ');
+}
+
+/**
  * Normalize either a Socket.IO `dispatch:offer` camelCase payload or a REST
  * `GET /api/dispatch/offers/pending` snake_case row into a canonical UI offer object.
  * Returns null if no valid offer id is present.

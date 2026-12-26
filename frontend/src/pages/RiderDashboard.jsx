@@ -11,6 +11,7 @@ import {
 } from '../services/riderHeartbeat';
 import {
   OFFER_POLL_INTERVAL_MS,
+  formatLoadErrors,
   mergeIncomingOffer,
   removeOfferById,
   startPendingOffersPoller,
@@ -29,6 +30,7 @@ export default function RiderDashboard({ socket }) {
   const [lat, setLat] = useState('');
   const [lng, setLng] = useState('');
   const [error, setError] = useState('');
+  const [loadError, setLoadError] = useState('');
   const [heartbeatError, setHeartbeatError] = useState('');
   const [offersError, setOffersError] = useState('');
   const [msg, setMsg] = useState('');
@@ -125,9 +127,7 @@ export default function RiderDashboard({ socket }) {
       errors.push(ordersResult.reason?.message || 'Unable to load assigned deliveries.');
     }
 
-    if (errors.length > 0) {
-      setError(errors.join(' · '));
-    }
+    setLoadError(formatLoadErrors(errors));
   }, []);
 
   useEffect(() => {
@@ -350,6 +350,7 @@ export default function RiderDashboard({ socket }) {
   return (
     <div>
       {error && <div className="alert alert-error">{error}</div>}
+      {loadError && <div className="alert alert-error">{loadError}</div>}
       {heartbeatError && <div className="alert alert-error">{heartbeatError}</div>}
       {offersError && <div className="alert alert-error">{offersError}</div>}
       {msg && <div className="alert alert-success">{msg}</div>}
