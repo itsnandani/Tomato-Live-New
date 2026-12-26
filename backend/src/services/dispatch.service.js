@@ -69,7 +69,8 @@ async function findNearestEligibleRider(
             ) AS distance_km
      FROM riders rd
      JOIN users u ON u.id = rd.user_id
-     WHERE rd.is_online = TRUE
+     WHERE u.is_active = TRUE
+       AND rd.is_online = TRUE
        AND rd.is_available = TRUE
        AND rd.active_order_count < rd.max_active_orders
        AND rd.current_latitude IS NOT NULL

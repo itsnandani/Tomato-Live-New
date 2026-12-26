@@ -542,4 +542,119 @@ describe('Phase 3 (G1) — Concurrent Dispatch Race & Constraint Safety', () => 
         .catch(() => {});
     }
   });
+
+  itDb('findNearestEligibleRider never offers to an inactive user account and still selects an active eligible rider', async () => {
+    const id = unique();
+
+    // Isolated region (Chennai) so no other local test riders interfere
+    const isoRest = await request(app).post('/api/auth/register/restaurant').send({
+      email: `race_inact_rest_${id}@test.dev`,
+      password: 'StrongPassword123',
+      fullName: 'Inactive Check Owner',
+      restaurantName: `Inactive Check Kitchen ${id}`,
+      cuisineType: 'South Indian',
+      address: '1 Anna Salai, Chennai',
+      latitude: 13.0827,
+      longitude: 80.2707,
+    });
+    expect(isoRest.status).toBe(201);
+    const isoRestToken = isoRest.body.data.token;
+    const isoRestId = isoRest.body.data.restaurant.id;
+
+    const isoItem = await request(app)
+      .post('/api/restaurants/me/menu')
+      .set('Authorization', `Bearer ${isoRestToken}`)
+      .send({ name: 'Dosa Combo', priceCents: 14000, isVeg: true });
+    expect(isoItem.status).toBe(201);
+
+    const inactiveReg = await request(app).post('/api/auth/register/rider').send({
+      email: `race_inact_r_${id}@test.dev`,
+      password: 'StrongPassword123',
+      fullName: 'Inactive Rider',
+      maxActiveOrders: 2,
+    });
+    expect(inactiveReg.status).toBe(201);
+    const inactiveRiderId = inactiveReg.body.data.rider.id;
+    const inactiveUserId = inactiveReg.body.data.user.id;
+
+    const activeReg = await request(app).post('/api/auth/register/rider').send({
+      email: `race_act_r_${id}@test.dev`,
+      password: 'StrongPassword123',
+      fullName: 'Active Rider',
+      maxActiveOrders: 2,
+    });
+    expect(activeReg.status).toBe(201);
+    const activeRiderId = activeReg.body.data.rider.id;
+
+    try {
+      // Place inactive rider closer to restaurant, online, available, and with a fresh GPS ping
+      await request(app)
+        .post('/api/riders/location')
+        .set('Authorization', `Bearer ${inactiveReg.body.data.token}`)
+        .send({ latitude: 13.0828, longitude: 80.2708, isAvailable: true });
+      await db.query(`UPDATE users SET is_active = FALSE WHERE id = $1`, [inactiveUserId]);
+
+      const order1Res = await request(app)
+        .post('/api/orders')
+        .set('Authorization', `Bearer ${ctx.customerToken}`)
+        .send({
+          restaurantId: isoRestId,
+          items: [{ menuItemId: isoItem.body.data.id, quantity: 1 }],
+          deliveryAddress: `10 Mount Road ${id}, Chennai`,
+          deliveryLatitude: 13.09,
+          deliveryLongitude: 80.28,
+        });
+      expect(order1Res.status).toBe(201);
+      const order1Id = order1Res.body.data.id;
+
+      await request(app)
+        .patch(`/api/orders/${order1Id}/status`)
+        .set('Authorization', `Bearer ${isoRestToken}`)
+        .send({ status: 'CONFIRMED' });
+      await request(app)
+        .patch(`/api/orders/${order1Id}/status`)
+        .set('Authorization', `Bearer ${isoRestToken}`)
+        .send({ status: 'PREPARING' });
+      await db.query(`UPDATE orders SET status = 'READY_FOR_PICKUP' WHERE id = $1`, [order1Id]);
+
+      // Only the inactive rider is nearby -> must NOT receive an offer
+      const noRiderResult = await dispatchService.dispatchOrder(order1Id);
+      expect(noRiderResult.status).toBe('NO_RIDERS_AVAILABLE');
+
+      const inactiveOffers = await db.query(
+        `SELECT id FROM dispatch_offers WHERE order_id = $1 AND rider_id = $2`,
+        [order1Id, inactiveRiderId]
+      );
+      expect(inactiveOffers.rowCount).toBe(0);
+
+      // Bring an active rider online slightly farther away than the inactive rider
+      await request(app)
+        .post('/api/riders/location')
+        .set('Authorization', `Bearer ${activeReg.body.data.token}`)
+        .send({ latitude: 13.085, longitude: 80.273, isAvailable: true });
+
+      const assignedResult = await dispatchService.dispatchOrder(order1Id);
+      expect(assignedResult.status).toBe('OFFER_CREATED');
+      expect(assignedResult.offer.rider_id).toBe(activeRiderId);
+      expect(assignedResult.rider.id).toBe(activeRiderId);
+      expect(assignedResult.offer.rider_id).not.toBe(inactiveRiderId);
+
+      const offersAfter = await db.query(
+        `SELECT rider_id FROM dispatch_offers WHERE order_id = $1`,
+        [order1Id]
+      );
+      expect(offersAfter.rowCount).toBe(1);
+      expect(offersAfter.rows[0].rider_id).toBe(activeRiderId);
+    } finally {
+      await db.query(
+        `UPDATE riders SET is_online = FALSE, is_available = FALSE WHERE id = ANY($1::uuid[])`,
+        [[inactiveRiderId, activeRiderId]]
+      );
+      await request(app)
+        .patch('/api/restaurants/me/status')
+        .set('Authorization', `Bearer ${isoRestToken}`)
+        .send({ isOpen: false })
+        .catch(() => {});
+    }
+  });
 });
