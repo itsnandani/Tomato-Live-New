@@ -26,7 +26,8 @@ A completely fresh, independent full-stack food delivery platform built from scr
 Tomato-Live-New/
 ├── backend/
 │   ├── migrations/
-│   │   └── 001_initial_schema.sql
+│   │   ├── 001_initial_schema.sql
+│   │   └── 002_add_admin_role.sql
 │   ├── src/
 │   │   ├── config/          # env, db, redis, swagger
 │   │   ├── controllers/     # HTTP route handlers
@@ -108,7 +109,7 @@ cp .env.example .env
 # Edit .env with your DATABASE_URL, REDIS_URL, JWT_SECRET, PAYMENT_WEBHOOK_SECRET
 npm install
 npm run migrate
-npm run seed          # Optional: inserts demo customer, 2 restaurants, menus, 2 riders
+npm run seed          # Dev: demo customer, restaurants, menus, riders (production/showcase mode: 9 restaurants, 53 items, owners disabled)
 npm run dev           # Starts API + Socket.IO on http://localhost:5001
 ```
 
@@ -123,9 +124,11 @@ npm install
 npm run dev           # Starts Vite UI on http://localhost:5173
 ```
 
-### 6. Seeded Demo Accounts (password: `DemoPass@123`)
+### 6. Seeded Demo Accounts — Local Development Only (password: `DemoPass@123`)
+> These credentials are created **only** in local development seed mode (`NODE_ENV=development`). Production showcase mode (`NODE_ENV=production` or `SEED_DEMO_MODE=showcase`) inserts **9** showcase restaurants and **53** menu items with `users.is_active = FALSE` and random unprinted bcrypt hashes, and creates **zero** demo customer or rider accounts.
+
 - Customer: `customer@tomatolive.dev`
-- Restaurant: `spicegarden@tomatolive.dev`, `trattoria@tomatolive.dev`
+- Restaurant: `spicegarden@tomatolive.dev`, `trattoria@tomatolive.dev`, `dakshin@tomatolive.dev`, `lanternwok@tomatolive.dev`, `nizamroyal@tomatolive.dev`, `ballygunge@tomatolive.dev`, `crunchcraft@tomatolive.dev`, `chaatbazaar@tomatolive.dev`, `velvetcrumb@tomatolive.dev`
 - Rider: `rider1@tomatolive.dev`, `rider2@tomatolive.dev`
 
 ---
@@ -137,8 +140,36 @@ cd backend
 npm test
 ```
 
-Unit tests (`orderState`, `geo`, `crypto-payment`, `support`) run standalone without any DB.  
-Integration tests (`integration.test.js`) execute full M1–M7 flows automatically when `DATABASE_URL` points to a running `tomato_live_new` PostgreSQL instance.
+Unit tests (`orderState`, `geo`, `crypto-payment`, `support`, `simulate-dispatch`) run standalone without any DB.
+Integration tests execute automatically when `DATABASE_URL` points to a running `tomato_live_new` PostgreSQL instance.
+
+### Latest Verified Test Results
+- **Backend Jest suite** (`npm test`, local PostgreSQL 18; local Redis stopped):
+  - **Test suites:** `16 passed`, `1 skipped`, `0 failed` (`17` total)
+  - **Tests:** `136 passed`, `5 skipped`, `0 failed` (`141` total)
+  - **Skipped tests:** `backend/tests/redis-bullmq.test.js` (`5` tests genuinely skipped via `test.skip` because local Redis on `localhost:6379` is stopped — **not** counted as passed).
+- **Frontend production build** (`cd frontend && npm run build`):
+  - **PASS** (`vite build`, `82` modules transformed, `968ms`). Note: `frontend/package.json` currently has no `lint` or component test runner configured.
+- **Local G2 dispatch simulation** (`npm run simulate:dispatch -- --in-process`):
+  - `200/200` orders assigned across `100` riders in `11.65s` total (`0` double assignments, `0` capacity violations, `6` transient `RIDER_CAPACITY_EXCEEDED` conflicts released & reassigned). Validates local correctness/latency only — **not** 50,000 orders/day production capacity.
+
+---
+
+## Known Limitations & Disclosures
+
+- **Mock payments only:** Production uses `PAYMENT_PROVIDER=mock` (`ALLOW_MOCK_PAYMENT_SIMULATION=true`). Raw-body HMAC-SHA256 webhook verification, replay protection, and idempotency are implemented, but **no real payment gateway or real money processing** occurs.
+- **Free-tier evaluation hosting:** Deployed on Vercel, Render Free, Neon PostgreSQL, and Upstash Redis for evaluation/demo — **not** load-tested for 50,000 orders/day. See [ARCHITECTURE.md](ARCHITECTURE.md#trade-offs-and-scaling-limitations) for horizontal scaling requirements.
+- **Rider GPS cadence:** The React Rider Console sends automatic heartbeats every **25 seconds** while `Available` with valid coordinates (plus `visibilitychange` recovery and manual pings), not a verified continuous 5-second mobile GPS stream.
+- **Eval provisioning disabled by default:** `POST /api/eval/actors` returns `404 EVAL_DISABLED` unless `ENABLE_EVAL_ACTORS=true` is explicitly set during automated evaluation.
+- **Historical BullMQ failed count (as of 2026-12-26):** Live `/health` retains `51` historical failed jobs from an earlier resolved `DATABASE_URL` incident on `2026-12-25` (`removeOnFail: 200`); `failed` has not increased since the fix.
+- **In-memory single-instance primitives:** Rate limiting and the SSE subscriber hub are in-memory per process; multi-instance production requires Redis-backed shared stores.
+- **Dependency audit (`npm audit --omit=dev`):** Frontend has `0` vulnerabilities. Backend reports `3` moderate transitive advisories (`cron-parser` and `semver` under `bullmq`; `0` high/critical). Tomato Live uses fixed `every` interval schedulers, not user-supplied cron strings.
+
+---
+
+## AI Usage Disclosure
+
+AI coding assistants were used to assist with development, debugging, code review, test authoring, and documentation drafting. All code, architecture decisions, security checks, and deployment configurations remain the responsibility of the developer, who must understand and be able to explain every submitted component.
 
 ---
 
