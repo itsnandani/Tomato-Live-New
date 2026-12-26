@@ -1,5 +1,6 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import { apiFetch, formatINR } from '../services/api';
+import { formatEtaDuration } from '../services/deliveryGeo';
 
 const STEPS = [
   'PLACED',
@@ -179,16 +180,23 @@ export default function OrderTracker({ orderId, socket, role, onClose, onOrderUp
         <div className="section-header" style={{ marginBottom: '0.5rem' }}>
           <div>
             <strong>
-              {order.eta && order.eta.etaMinutes > 0
-                ? `ETA ~${order.eta.etaMinutes} min`
-                : order.status === 'DELIVERED'
+              {order.status === 'DELIVERED'
                 ? 'Delivered!'
-                : 'Order Closed'}
+                : order.status === 'CANCELLED'
+                  ? 'Order Closed'
+                  : formatEtaDuration(order.eta?.etaMinutes)
+                    ? `ETA ~${formatEtaDuration(order.eta.etaMinutes)}`
+                    : 'ETA unavailable'}
             </strong>
             <div className="small muted">
               {order.rider_name
                 ? `Rider: ${order.rider_name} (${order.rider_vehicle_type || 'bike'})`
                 : 'Rider: awaiting assignment'}
+              {order.eta?.distanceToDestinationKm != null &&
+              Number.isFinite(Number(order.eta.distanceToDestinationKm)) &&
+              !['DELIVERED', 'CANCELLED'].includes(order.status)
+                ? ` · ${Number(order.eta.distanceToDestinationKm).toFixed(1)} km to destination`
+                : ''}
             </div>
           </div>
           {liveCoords && (

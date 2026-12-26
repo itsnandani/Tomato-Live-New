@@ -1,3 +1,4 @@
+const config = require('../config/env');
 const { query } = require('../config/db');
 const { notFound, forbidden } = require('../utils/errors');
 
@@ -53,6 +54,7 @@ async function getRestaurantWithMenu(restaurantId) {
 
   return {
     ...restRes.rows[0],
+    maxDeliveryRadiusKm: config.orders.maxDeliveryRadiusKm,
     menuItems: menuRes.rows,
   };
 }

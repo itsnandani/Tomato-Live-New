@@ -4,6 +4,7 @@ const { sha256Hex, generateOrderNumber } = require('../utils/crypto');
 const { badRequest, notFound, forbidden, conflict } = require('../utils/errors');
 const { assertTransitionAllowed, ACTIVE_RIDER_STATUSES } = require('./orderState');
 const { calculateOrderEta } = require('./eta.service');
+const { haversineDistanceKm, isValidCoordinates } = require('../utils/geo');
 
 function buildRequestHash(customerId, payload) {
   const canonical = {
@@ -131,6 +132,28 @@ async function createOrder(user, payload, idempotencyKeyRaw = null) {
       const restaurant = restRes.rows[0];
       if (!restaurant.is_open) {
         throw badRequest('Restaurant is currently closed', null, 'RESTAURANT_CLOSED');
+      }
+
+      if (!isValidCoordinates(payload.deliveryLatitude, payload.deliveryLongitude)) {
+        throw badRequest('Valid delivery coordinates are required', null, 'INVALID_COORDINATES');
+      }
+      const restLat = Number(restaurant.latitude);
+      const restLng = Number(restaurant.longitude);
+      if (isValidCoordinates(restLat, restLng)) {
+        const distanceKm = haversineDistanceKm(
+          restLat,
+          restLng,
+          payload.deliveryLatitude,
+          payload.deliveryLongitude
+        );
+        const maxDeliveryRadiusKm = config.orders.maxDeliveryRadiusKm;
+        if (distanceKm > maxDeliveryRadiusKm) {
+          throw badRequest(
+            `Delivery destination is ${distanceKm.toFixed(1)} km from ${restaurant.name} (maximum serviceable radius is ${maxDeliveryRadiusKm} km)`,
+            { distanceKm, maxDeliveryRadiusKm },
+            'OUT_OF_DELIVERY_RANGE'
+          );
+        }
       }
 
       // Merge duplicate menuItemIds in the request

@@ -1,6 +1,7 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import { apiFetch, formatINR } from '../services/api';
 import { getCuisineImage } from '../services/cuisineMedia';
+import { evaluateCheckoutDelivery } from '../services/deliveryGeo';
 import { useAuth } from '../context/AuthContext';
 import OrderTracker from '../components/OrderTracker';
 import SupportChat from '../components/SupportChat';
@@ -15,6 +16,7 @@ export default function CustomerDashboard({ activeTab, setActiveTab, socket }) {
   const [cuisineFilter, setCuisineFilter] = useState('');
   const [onlyOpen, setOnlyOpen] = useState(true);
   const [cart, setCart] = useState([]);
+  const [cartRestaurant, setCartRestaurant] = useState(null);
   const [orders, setOrders] = useState([]);
   const [trackingOrderId, setTrackingOrderId] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -22,17 +24,19 @@ export default function CustomerDashboard({ activeTab, setActiveTab, socket }) {
   const [success, setSuccess] = useState('');
   const [placing, setPlacing] = useState(false);
 
-  const [deliveryAddress, setDeliveryAddress] = useState(
-    user?.customer?.defaultAddress || '42 Indiranagar 100ft Rd, Bengaluru'
+  const [deliveryAddress, setDeliveryAddress] = useState(user?.customer?.defaultAddress || '');
+  const [deliveryLat, setDeliveryLat] = useState(
+    user?.customer?.latitude != null ? String(user.customer.latitude) : ''
   );
-  const [deliveryLat, setDeliveryLat] = useState(user?.customer?.latitude ?? 12.9716);
-  const [deliveryLng, setDeliveryLng] = useState(user?.customer?.longitude ?? 77.6412);
+  const [deliveryLng, setDeliveryLng] = useState(
+    user?.customer?.longitude != null ? String(user.customer.longitude) : ''
+  );
   const [instructions, setInstructions] = useState('');
 
   useEffect(() => {
-    if (user?.customer?.defaultAddress) setDeliveryAddress(user.customer.defaultAddress);
-    if (user?.customer?.latitude != null) setDeliveryLat(user.customer.latitude);
-    if (user?.customer?.longitude != null) setDeliveryLng(user.customer.longitude);
+    setDeliveryAddress(user?.customer?.defaultAddress || '');
+    setDeliveryLat(user?.customer?.latitude != null ? String(user.customer.latitude) : '');
+    setDeliveryLng(user?.customer?.longitude != null ? String(user.customer.longitude) : '');
   }, [user?.customer?.defaultAddress, user?.customer?.latitude, user?.customer?.longitude]);
 
   const loadRestaurants = useCallback(async () => {
@@ -102,7 +106,13 @@ export default function CustomerDashboard({ activeTab, setActiveTab, socket }) {
     if (cart.length > 0 && cart[0].restaurantId !== item.restaurant_id) {
       if (!window.confirm('Clear your current cart to add items from this restaurant?')) return;
       setCart([{ ...item, restaurantId: item.restaurant_id, quantity: 1 }]);
+      if (selectedRestaurant && selectedRestaurant.id === item.restaurant_id) {
+        setCartRestaurant(selectedRestaurant);
+      }
       return;
+    }
+    if (selectedRestaurant && selectedRestaurant.id === item.restaurant_id) {
+      setCartRestaurant(selectedRestaurant);
     }
     setCart((prev) => {
       const existing = prev.find((c) => c.id === item.id);
@@ -114,11 +124,13 @@ export default function CustomerDashboard({ activeTab, setActiveTab, socket }) {
   };
 
   const updateQty = (itemId, delta) => {
-    setCart((prev) =>
-      prev
+    setCart((prev) => {
+      const next = prev
         .map((c) => (c.id === itemId ? { ...c, quantity: c.quantity + delta } : c))
-        .filter((c) => c.quantity > 0)
-    );
+        .filter((c) => c.quantity > 0);
+      if (next.length === 0) setCartRestaurant(null);
+      return next;
+    });
   };
 
   const subtotalCents = cart.reduce((sum, c) => sum + c.price_cents * c.quantity, 0);
@@ -126,9 +138,29 @@ export default function CustomerDashboard({ activeTab, setActiveTab, socket }) {
   const taxCents = Math.round(subtotalCents * 0.05);
   const totalCents = subtotalCents + deliveryFeeCents + taxCents;
 
+  const activeCartRestaurant =
+    cart.length > 0
+      ? (cartRestaurant?.id === cart[0].restaurantId
+          ? cartRestaurant
+          : selectedRestaurant?.id === cart[0].restaurantId
+            ? selectedRestaurant
+            : restaurants.find((r) => r.id === cart[0].restaurantId)) || null
+      : null;
+
+  const deliveryCheck = evaluateCheckoutDelivery({
+    deliveryAddress,
+    deliveryLat,
+    deliveryLng,
+    restaurant: activeCartRestaurant,
+  });
+
   const placeOrder = async (e) => {
     e.preventDefault();
     if (!cart.length) return;
+    if (!deliveryCheck.valid) {
+      setError(deliveryCheck.error);
+      return;
+    }
     setPlacing(true);
     setError('');
     setSuccess('');
@@ -141,13 +173,14 @@ export default function CustomerDashboard({ activeTab, setActiveTab, socket }) {
         body: JSON.stringify({
           restaurantId: cart[0].restaurantId,
           items: cart.map((c) => ({ menuItemId: c.id, quantity: c.quantity })),
-          deliveryAddress,
+          deliveryAddress: deliveryAddress.trim(),
           deliveryLatitude: Number(deliveryLat),
           deliveryLongitude: Number(deliveryLng),
           specialInstructions: instructions,
         }),
       });
       setCart([]);
+      setCartRestaurant(null);
       setInstructions('');
       setSuccess(`Order ${res.data.order_number} placed!`);
       setTrackingOrderId(res.data.id);
@@ -482,6 +515,7 @@ export default function CustomerDashboard({ activeTab, setActiveTab, socket }) {
                   required
                   value={deliveryAddress}
                   onChange={(e) => setDeliveryAddress(e.target.value)}
+                  placeholder="Enter your delivery street, area, and city"
                 />
               </div>
               <div className="form-row">
@@ -491,9 +525,12 @@ export default function CustomerDashboard({ activeTab, setActiveTab, socket }) {
                     className="input"
                     type="number"
                     step="any"
+                    min="-90"
+                    max="90"
                     required
                     value={deliveryLat}
                     onChange={(e) => setDeliveryLat(e.target.value)}
+                    placeholder="e.g. 22.4580"
                   />
                 </div>
                 <div className="field">
@@ -502,12 +539,47 @@ export default function CustomerDashboard({ activeTab, setActiveTab, socket }) {
                     className="input"
                     type="number"
                     step="any"
+                    min="-180"
+                    max="180"
                     required
                     value={deliveryLng}
                     onChange={(e) => setDeliveryLng(e.target.value)}
+                    placeholder="e.g. 88.1700"
                   />
                 </div>
               </div>
+              <div className="chip-row" style={{ marginBottom: '0.6rem' }}>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => {
+                    if (!navigator.geolocation) {
+                      setError('Browser geolocation is not supported on this device.');
+                      return;
+                    }
+                    navigator.geolocation.getCurrentPosition(
+                      (pos) => {
+                        setError('');
+                        setDeliveryLat(pos.coords.latitude.toFixed(6));
+                        setDeliveryLng(pos.coords.longitude.toFixed(6));
+                      },
+                      () => setError('Location permission denied — enter delivery coordinates manually.')
+                    );
+                  }}
+                >
+                  Use My GPS
+                </button>
+                {deliveryCheck.distanceKm != null && (
+                  <span className="small muted">
+                    Distance: {deliveryCheck.distanceKm.toFixed(1)} km (max {deliveryCheck.maxRadiusKm} km)
+                  </span>
+                )}
+              </div>
+              {!deliveryCheck.valid && (
+                <div className="alert alert-error" role="alert" style={{ marginBottom: '0.75rem' }}>
+                  {deliveryCheck.error}
+                </div>
+              )}
               <div className="field">
                 <label>Instructions (optional)</label>
                 <input
@@ -518,7 +590,11 @@ export default function CustomerDashboard({ activeTab, setActiveTab, socket }) {
                 />
               </div>
 
-              <button type="submit" className="btn btn-primary btn-block" disabled={placing}>
+              <button
+                type="submit"
+                className="btn btn-primary btn-block"
+                disabled={placing || !deliveryCheck.valid}
+              >
                 {placing ? 'Placing order...' : `Place Order · ${formatINR(totalCents)}`}
               </button>
             </form>

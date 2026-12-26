@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { authHeroImg } from '../services/cuisineMedia';
+import { buildCustomerSignupPayload, hasValidCoords } from '../services/deliveryGeo';
 
 export default function AuthPage() {
   const { login, register } = useAuth();
@@ -14,15 +15,15 @@ export default function AuthPage() {
     password: '',
     fullName: '',
     phone: '',
-    defaultAddress: '42 Indiranagar 100ft Rd, Bengaluru',
+    defaultAddress: '',
     restaurantName: '',
     cuisineType: 'Indian',
-    address: '18 CMH Road, Indiranagar, Bengaluru',
-    latitude: '12.9784',
-    longitude: '77.6408',
+    address: '',
+    latitude: '',
+    longitude: '',
     prepTimeMinutes: '20',
     vehicleType: 'bike',
-    licensePlate: 'KA-01-TL-9999',
+    licensePlate: '',
   });
 
   const update = (k, v) => setForm((prev) => ({ ...prev, [k]: v }));
@@ -41,16 +42,19 @@ export default function AuthPage() {
       if (mode === 'login') {
         await login(form.email, form.password);
       } else if (role === 'customer') {
-        await register('customer', {
-          email: form.email,
-          password: form.password,
-          fullName: form.fullName,
-          phone: form.phone || undefined,
-          defaultAddress: form.defaultAddress || undefined,
-          latitude: Number(form.latitude),
-          longitude: Number(form.longitude),
-        });
+        const { error: validationError, payload } = buildCustomerSignupPayload(form);
+        if (validationError) {
+          setError(validationError);
+          setSubmitting(false);
+          return;
+        }
+        await register('customer', payload);
       } else if (role === 'restaurant') {
+        if (!hasValidCoords(form.latitude, form.longitude)) {
+          setError('Enter valid restaurant latitude (-90 to 90) and longitude (-180 to 180).');
+          setSubmitting(false);
+          return;
+        }
         await register('restaurant', {
           email: form.email,
           password: form.password,
@@ -207,11 +211,12 @@ export default function AuthPage() {
 
             {mode === 'register' && role === 'customer' && (
               <div className="field">
-                <label>Default Delivery Address</label>
+                <label>Default Delivery Address (optional)</label>
                 <input
                   className="input"
                   value={form.defaultAddress}
                   onChange={(e) => update('defaultAddress', e.target.value)}
+                  placeholder="Enter your street, area, and city"
                 />
               </div>
             )}
@@ -262,30 +267,60 @@ export default function AuthPage() {
             )}
 
             {mode === 'register' && (role === 'customer' || role === 'restaurant') && (
-              <div className="form-row">
-                <div className="field">
-                  <label>Latitude</label>
-                  <input
-                    className="input"
-                    type="number"
-                    step="any"
-                    required
-                    value={form.latitude}
-                    onChange={(e) => update('latitude', e.target.value)}
-                  />
+              <>
+                <div className="form-row">
+                  <div className="field">
+                    <label>Latitude{role === 'customer' ? ' (optional)' : ''}</label>
+                    <input
+                      className="input"
+                      type="number"
+                      step="any"
+                      min="-90"
+                      max="90"
+                      required={role === 'restaurant'}
+                      value={form.latitude}
+                      onChange={(e) => update('latitude', e.target.value)}
+                      placeholder="e.g. 22.4580"
+                    />
+                  </div>
+                  <div className="field">
+                    <label>Longitude{role === 'customer' ? ' (optional)' : ''}</label>
+                    <input
+                      className="input"
+                      type="number"
+                      step="any"
+                      min="-180"
+                      max="180"
+                      required={role === 'restaurant'}
+                      value={form.longitude}
+                      onChange={(e) => update('longitude', e.target.value)}
+                      placeholder="e.g. 88.1700"
+                    />
+                  </div>
                 </div>
-                <div className="field">
-                  <label>Longitude</label>
-                  <input
-                    className="input"
-                    type="number"
-                    step="any"
-                    required
-                    value={form.longitude}
-                    onChange={(e) => update('longitude', e.target.value)}
-                  />
+                <div style={{ marginBottom: '0.85rem' }}>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => {
+                      if (!navigator.geolocation) {
+                        setError('Browser geolocation is not supported on this device.');
+                        return;
+                      }
+                      navigator.geolocation.getCurrentPosition(
+                        (pos) => {
+                          setError('');
+                          update('latitude', pos.coords.latitude.toFixed(6));
+                          update('longitude', pos.coords.longitude.toFixed(6));
+                        },
+                        () => setError('Location permission denied — enter coordinates manually.')
+                      );
+                    }}
+                  >
+                    Use My GPS
+                  </button>
                 </div>
-              </div>
+              </>
             )}
 
             {mode === 'register' && role === 'rider' && (

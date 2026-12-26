@@ -142,6 +142,16 @@ const config = {
     expiresIn: process.env.JWT_EXPIRES_IN || '24h',
   },
 
+  orders: {
+    // Dedicated serviceable restaurant-to-customer delivery radius (independent from rider search radius).
+    // Default 25 km covers intra-city delivery while rejecting accidental cross-city destinations.
+    maxDeliveryRadiusKm:
+      Number.isFinite(Number(process.env.MAX_DELIVERY_RADIUS_KM)) &&
+      Number(process.env.MAX_DELIVERY_RADIUS_KM) > 0
+        ? Number(process.env.MAX_DELIVERY_RADIUS_KM)
+        : 25,
+  },
+
   dispatch: {
     offerTtlSeconds: Number(process.env.DISPATCH_OFFER_TTL_SECONDS || 30),
     riderOfflineThresholdSeconds: Number(
