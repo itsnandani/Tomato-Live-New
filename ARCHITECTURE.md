@@ -91,7 +91,11 @@ Customer calls POST /api/support/ask (or /api/support/chat) with JWT
 ## Rider GPS Ingestion
 
 - **Target design cadence:** A ping interval of every **5 seconds** is the target cadence for actively moving rider apps.
-- **Current web dashboard behavior:** The React Rider Console (`RiderDashboard.jsx`) sends an automatic heartbeat every **25 seconds** while the rider is `Available` and has valid saved coordinates (with `visibilitychange` recovery and manual ping/GPS controls). Because browsers throttle background timers and no native mobile GPS daemon is included, **continuous 5-second production GPS ingestion is not claimed as verified**.
+- **Current web dashboard behavior:** The browser-based React Rider Console (`RiderDashboard.jsx` + `riderHeartbeat.js`) sends adaptive **Socket.IO-first** GPS heartbeats via the authenticated `rider:location_update` event (with automatic fallback to `POST /api/riders/location` if disconnected, rejected, or timed out, omitting `isAvailable` so in-flight pings never overwrite a pause action):
+  - **5 seconds** during active delivery (`ASSIGNED`, `PICKED_UP`, `OUT_FOR_DELIVERY`).
+  - **25 seconds** while idle and `Available` with valid saved coordinates.
+  - **Visibility handling:** Automatic heartbeats pause when the browser tab is hidden and trigger an immediate recovery ping when visibility returns (`visibilitychange`), with overlap protection and manual GPS controls.
+  - **Platform limitation:** This is strictly **browser-based GPS** — **native mobile background GPS is not implemented** (no native iOS/Android background location daemon exists, and browsers throttle background timers).
 - **Storage pipeline:**
   - `riders` stores the latest denormalized coordinates (`current_latitude`, `current_longitude`, `last_location_at`, `is_online`, `is_available`) for fast dispatch lookups.
   - `rider_locations` appends the time-series breadcrumb trail indexed on `(rider_id, recorded_at DESC)`.

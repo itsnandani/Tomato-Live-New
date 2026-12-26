@@ -144,12 +144,16 @@ Unit tests (`orderState`, `geo`, `crypto-payment`, `support`, `simulate-dispatch
 Integration tests execute automatically when `DATABASE_URL` points to a running `tomato_live_new` PostgreSQL instance.
 
 ### Latest Verified Test Results
-- **Backend Jest suite** (`npm test`, local PostgreSQL 18; local Redis stopped):
+- **Main backend Jest suite** (`npm test`, local PostgreSQL 18; local Redis stopped):
   - **Test suites:** `16 passed`, `1 skipped`, `0 failed` (`17` total)
-  - **Tests:** `136 passed`, `5 skipped`, `0 failed` (`141` total)
-  - **Skipped tests:** `backend/tests/redis-bullmq.test.js` (`5` tests genuinely skipped via `test.skip` because local Redis on `localhost:6379` is stopped — **not** counted as passed).
+  - **Tests:** `138 passed`, `5 skipped`, `0 failed` (`143` total)
+  - **Skipped tests:** `backend/tests/redis-bullmq.test.js` (`5` tests genuinely skipped via `test.skip` when local Redis on `localhost:6379` is stopped — **not** counted as passed in the main suite run).
+- **Redis/BullMQ integration suite** (`npm test -- tests/redis-bullmq.test.js`, executed separately against local WSL Redis on `127.0.0.1:6379`):
+  - **Test suites:** `1 passed`, `0 failed` (`1` total)
+  - **Tests:** `5 passed`, `0 failed`, `0 skipped` (`5` total)
+- **Combined across both runs:** `143 passed`, `5 skipped`, `0 failed` (`148` total test executions). All 17 unique test suites passed across the two runs; the main run had 1 skipped suite.
 - **Frontend production build** (`cd frontend && npm run build`):
-  - **PASS** (`vite build`, `82` modules transformed, `968ms`). Note: `frontend/package.json` currently has no `lint` or component test runner configured.
+  - **PASS** (`vite build`, `82` modules transformed, `907ms`). Note: `frontend/package.json` currently has no `lint` or component test runner configured.
 - **Local G2 dispatch simulation** (`npm run simulate:dispatch -- --in-process`):
   - `200/200` orders assigned across `100` riders in `11.65s` total (`0` double assignments, `0` capacity violations, `6` transient `RIDER_CAPACITY_EXCEEDED` conflicts released & reassigned). Validates local correctness/latency only — **not** 50,000 orders/day production capacity.
 
@@ -159,7 +163,7 @@ Integration tests execute automatically when `DATABASE_URL` points to a running 
 
 - **Mock payments only:** Production uses `PAYMENT_PROVIDER=mock` (`ALLOW_MOCK_PAYMENT_SIMULATION=true`). Raw-body HMAC-SHA256 webhook verification, replay protection, and idempotency are implemented, but **no real payment gateway or real money processing** occurs.
 - **Free-tier evaluation hosting:** Deployed on Vercel, Render Free, Neon PostgreSQL, and Upstash Redis for evaluation/demo — **not** load-tested for 50,000 orders/day. See [ARCHITECTURE.md](ARCHITECTURE.md#trade-offs-and-scaling-limitations) for horizontal scaling requirements.
-- **Rider GPS cadence:** The React Rider Console sends automatic heartbeats every **25 seconds** while `Available` with valid coordinates (plus `visibilitychange` recovery and manual pings), not a verified continuous 5-second mobile GPS stream.
+- **Rider GPS cadence:** The browser-based React Rider Console sends adaptive **Socket.IO-first** GPS heartbeats (`rider:location_update` with automatic HTTP `POST /api/riders/location` fallback when disconnected, rejected, or timed out): every **5 seconds** during active delivery (`ASSIGNED`, `PICKED_UP`, `OUT_FOR_DELIVERY`) and every **25 seconds** while idle and `Available`. Heartbeats pause when the browser tab is hidden and trigger an immediate recovery ping when visibility returns. This is browser-based GPS — **native mobile background GPS is not implemented**.
 - **Eval provisioning disabled by default:** `POST /api/eval/actors` returns `404 EVAL_DISABLED` unless `ENABLE_EVAL_ACTORS=true` is explicitly set during automated evaluation.
 - **Historical BullMQ failed count (as of 2026-12-26):** Live `/health` retains `51` historical failed jobs from an earlier resolved `DATABASE_URL` incident on `2026-12-25` (`removeOnFail: 200`); `failed` has not increased since the fix.
 - **In-memory single-instance primitives:** Rate limiting and the SSE subscriber hub are in-memory per process; multi-instance production requires Redis-backed shared stores.
