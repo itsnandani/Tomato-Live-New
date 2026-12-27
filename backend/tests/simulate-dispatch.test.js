@@ -185,4 +185,35 @@ describe('load-test-50k concurrent dispatch & chunked replay flags', () => {
       { name: 'burst-2x', count: 30, rps: 5.56 },
     ]);
   });
+
+  test('report aggregation handles 100 chunks / 50,000 orders (150,000 status samples) without stack overflow', () => {
+    const { latencyStats } = require('../scripts/simulate-dispatch');
+    const { summarizeDbSamples, countDoubleAssignments } = require('../scripts/load-test-50k');
+
+    const totalOrders = 100 * 500;
+    const statusSamples = [];
+    const assigned = new Map();
+    const dbSamples = [];
+
+    for (let i = 0; i < totalOrders; i += 1) {
+      const val = (i % 100) + 1;
+      statusSamples.push(val, val + 1, val + 2); // 150,000 entries (3 transitions/order)
+      assigned.set(`order-${i}`, i === totalOrders - 1 ? 2 : 1);
+      dbSamples.push({ total: (i % 42) + 1, active: i % 25 });
+    }
+
+    const stats = latencyStats(statusSamples);
+    expect(stats.count).toBe(150000);
+    expect(stats.maxMs).toBe(102);
+    expect(stats.p50Ms).toBeGreaterThan(0);
+    expect(stats.p99Ms).toBeGreaterThanOrEqual(stats.p95Ms);
+
+    const dbSummary = summarizeDbSamples(dbSamples);
+    expect(dbSummary.samples).toBe(totalOrders);
+    expect(dbSummary.maxTotal).toBe(42);
+    expect(dbSummary.maxActive).toBe(24);
+    expect(summarizeDbSamples([])).toBe('not-sampled');
+
+    expect(countDoubleAssignments(assigned)).toBe(1);
+  });
 });

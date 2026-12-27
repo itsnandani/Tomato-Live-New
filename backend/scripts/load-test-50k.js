@@ -188,6 +188,36 @@ function buildPhases(totalOrders, mode, targetRps) {
   ];
 }
 
+function summarizeDbSamples(samples) {
+  let count = 0;
+  let maxTotal = -Infinity;
+  let maxActive = -Infinity;
+  let sumTotal = 0;
+  for (let i = 0; i < samples.length; i += 1) {
+    const s = samples[i];
+    if (!s) continue;
+    count += 1;
+    if (s.total > maxTotal) maxTotal = s.total;
+    if (s.active > maxActive) maxActive = s.active;
+    sumTotal += s.total;
+  }
+  if (!count) return 'not-sampled';
+  return {
+    samples: count,
+    maxTotal,
+    maxActive,
+    avgTotal: Number((sumTotal / count).toFixed(1)),
+  };
+}
+
+function countDoubleAssignments(assignedMap) {
+  let doubles = 0;
+  for (const c of assignedMap.values()) {
+    if (c > 1) doubles += 1;
+  }
+  return doubles;
+}
+
 async function samplePgConnections(db) {
   try {
     const res = await db.query(
@@ -730,19 +760,9 @@ async function main() {
       ? await dispatchQueue.getQueueStats()
       : null;
 
-    const validDbSamples = dbSamples.filter(Boolean);
-    const dbConnections = validDbSamples.length
-      ? {
-          samples: validDbSamples.length,
-          maxTotal: Math.max(...validDbSamples.map((s) => s.total)),
-          maxActive: Math.max(...validDbSamples.map((s) => s.active)),
-          avgTotal: Number(
-            (validDbSamples.reduce((acc, s) => acc + s.total, 0) / validDbSamples.length).toFixed(1)
-          ),
-        }
-      : 'not-sampled';
+    const dbConnections = summarizeDbSamples(dbSamples);
 
-    const doubleAssignments = [...assigned.values()].filter((c) => c > 1).length;
+    const doubleAssignments = countDoubleAssignments(assigned);
     let capacityViolations = 0;
     const countsToCheck = opts.recycleRiders ? peakActiveByRider : riderTotalCounts;
     for (const [rid, cnt] of countsToCheck.entries()) {
@@ -886,4 +906,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { parseArgs, buildPhases };
+module.exports = { parseArgs, buildPhases, summarizeDbSamples, countDoubleAssignments };

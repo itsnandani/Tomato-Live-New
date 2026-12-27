@@ -152,21 +152,27 @@ function assertSafeDatabaseUrl(rawDatabaseUrl) {
 
 function percentile(values, p) {
   if (!values.length) return 0;
-  const sorted = [...values].sort((a, b) => a - b);
+  const sorted = values.slice().sort((a, b) => a - b);
   const idx = Math.min(sorted.length - 1, Math.ceil((p / 100) * sorted.length) - 1);
   return Number(sorted[Math.max(0, idx)].toFixed(2));
 }
 
 function latencyStats(samples) {
   if (!samples.length) return { count: 0, avgMs: 0, p50Ms: 0, p95Ms: 0, p99Ms: 0, maxMs: 0 };
-  const sum = samples.reduce((a, b) => a + b, 0);
+  let sum = 0;
+  let max = -Infinity;
+  for (let i = 0; i < samples.length; i += 1) {
+    const val = samples[i];
+    sum += val;
+    if (val > max) max = val;
+  }
   return {
     count: samples.length,
     avgMs: Number((sum / samples.length).toFixed(2)),
     p50Ms: percentile(samples, 50),
     p95Ms: percentile(samples, 95),
     p99Ms: percentile(samples, 99),
-    maxMs: Number(Math.max(...samples).toFixed(2)),
+    maxMs: Number(max.toFixed(2)),
   };
 }
 
