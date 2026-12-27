@@ -152,3 +152,37 @@ describe('simulate-dispatch safety guards', () => {
     });
   });
 });
+
+describe('load-test-50k concurrent dispatch & chunked replay flags', () => {
+  const { parseArgs, buildPhases } = require('../scripts/load-test-50k');
+
+  test('parses --concurrent-dispatch, --recycle-riders, --chunks, and --min-free-disk-mb safely', () => {
+    const parsed = parseArgs([
+      '--orders=500',
+      '--riders=120',
+      '--chunks=10',
+      '--recycle-riders',
+      '--min-free-disk-mb=2048',
+      '--include-mixed-traffic',
+    ]);
+    expect(parsed.orders).toBe(500);
+    expect(parsed.riders).toBe(120);
+    expect(parsed.chunks).toBe(10);
+    expect(parsed.recycleRiders).toBe(true);
+    // --recycle-riders must imply --concurrent-dispatch
+    expect(parsed.concurrentDispatch).toBe(true);
+    expect(parsed.minFreeDiskMb).toBe(2048);
+    expect(parsed.includeMixedTraffic).toBe(true);
+  });
+
+  test('buildPhases supports paced burst and staged ramp-peak-burst profile', () => {
+    expect(buildPhases(100, 'burst', 2.78)).toEqual([
+      { name: 'burst', count: 100, rps: 2.78 },
+    ]);
+    expect(buildPhases(100, 'profile', 0)).toEqual([
+      { name: 'ramp-up', count: 20, rps: 1.5 },
+      { name: 'peak-hour', count: 50, rps: 2.78 },
+      { name: 'burst-2x', count: 30, rps: 5.56 },
+    ]);
+  });
+});

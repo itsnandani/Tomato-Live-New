@@ -1,0 +1,382 @@
+name: Staging Capacity Benchmark
+
+# Strictly manual trigger only — never runs automatically on push/PR/schedule.
+on:
+  workflow_dispatch:
+    inputs:
+      stage:
+        description: "Benchmark stage to run against isolated Docker staging"
+        required: true
+        default: "smoke"
+        type: choice
+        options:
+          - smoke
+          - baseline
+          - peak
+          - sustained
+          - burst
+          - dispatch-concurrency
+          - replay-50k
+      sustained_minutes:
+        description: "Duration (minutes, 1-60) for sustained 2.78 orders/sec stage"
+        required: false
+        default: "10"
+        type: string
+      burst_minutes:
+        description: "Duration (minutes, 1-30) for burst 5.56 orders/sec stage"
+        required: false
+        default: "5"
+        type: string
+      replay_chunks:
+        description: "Chunks of 500 orders (1-100; 100 = 50,000 orders) for burst-chunked replay-50k"
+        required: false
+        default: "100"
+        type: string
+
+# Prevent overlapping benchmark runs on the repository.
+concurrency:
+  group: staging-capacity-bench
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  benchmark:
+    name: "Staging Benchmark (${{ inputs.stage }})"
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+
+    # Purely synthetic ephemeral staging configuration — zero repository secrets required.
+    env:
+      COMPOSE_FILE: docker-compose.staging.yml
+      STAGING_PAYMENT_PROVIDER: mock
+      STAGING_PUBLIC_API_URL: http://127.0.0.1:5080
+      STAGING_CORS_ORIGIN: http://127.0.0.1:5080
+      STAGING_RATE_LIMIT_API_MAX: "1000000"
+      STAGING_RATE_LIMIT_REGISTER_MAX: "100000"
+      STAGING_RATE_LIMIT_LOGIN_MAX: "1000"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Generate ephemeral synthetic staging secrets (masked)
+        run: |
+          set -euo pipefail
+          PG_PW="$(openssl rand -hex 16)"
+          JWT_SEC="$(openssl rand -hex 32)"
+          WH_SEC="$(openssl rand -hex 24)"
+          echo "::add-mask::$PG_PW"
+          echo "::add-mask::$JWT_SEC"
+          echo "::add-mask::$WH_SEC"
+          echo "STAGING_POSTGRES_PASSWORD=$PG_PW" >> "$GITHUB_ENV"
+          echo "STAGING_JWT_SECRET=$JWT_SEC" >> "$GITHUB_ENV"
+          echo "STAGING_PAYMENT_WEBHOOK_SECRET=$WH_SEC" >> "$GITHUB_ENV"
+
+      - name: Prepare output directory and record metadata
+        env:
+          INPUT_STAGE: ${{ inputs.stage }}
+        run: |
+          set -euo pipefail
+          mkdir -p bench-results
+          chmod 775 bench-results
+          chmod +x backend/scripts/staging-telemetry-sampler.sh
+          CPUS="$(nproc)"
+          MEM_GB="$(awk '/MemTotal/{printf "%.1f", $2/1024/1024}' /proc/meminfo)"
+          DISK_AVAIL="$(df -h / | awk 'NR==2{print $4}')"
+          cat > bench-results/run-metadata.json <<EOF
+          {
+            "commitSha": "${GITHUB_SHA}",
+            "ref": "${GITHUB_REF}",
+            "workflowRunId": "${GITHUB_RUN_ID}",
+            "workflowRunAttempt": "${GITHUB_RUN_ATTEMPT}",
+            "stage": "${INPUT_STAGE}",
+            "runnerOs": "${RUNNER_OS}",
+            "runnerArch": "${RUNNER_ARCH}",
+            "vcpu": ${CPUS},
+            "ramGb": ${MEM_GB},
+            "diskAvailable": "${DISK_AVAIL}",
+            "effectiveTelemetryInterval": "~2-4s (2s sleep + docker stats latency)",
+            "startedAt": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          }
+          EOF
+
+      - name: Validate Compose config and assert strict production isolation
+        run: |
+          set -euo pipefail
+          RENDERED="$(docker compose -f "$COMPOSE_FILE" config)"
+          # Fail immediately if any external/production host or Razorpay key pattern appears.
+          if echo "$RENDERED" | grep -Eqi "neon\.tech|upstash\.io|onrender\.com|vercel\.app|rzp_live_|rzp_test_"; then
+            echo "::error::External host or Razorpay key pattern detected in resolved staging Compose config!"
+            exit 1
+          fi
+          echo "Isolation check passed: all staging targets resolve to internal Compose services."
+
+      - name: Build and start isolated Docker staging stack
+        run: |
+          set -euo pipefail
+          docker compose -f "$COMPOSE_FILE" up --build -d
+          for i in $(seq 1 30); do
+            BODY="$(curl -fsS http://127.0.0.1:5080/health || true)"
+            if echo "$BODY" | grep -q '"status":"ok"'; then
+              echo "$BODY" > bench-results/health-before.json
+              break
+            fi
+            sleep 2
+          done
+          test -s bench-results/health-before.json || { echo "::error::Staging /health did not become ready"; exit 1; }
+          docker compose -f "$COMPOSE_FILE" ps -a > bench-results/compose-ps-before.txt
+
+      - name: Verify containers are healthy before benchmark
+        run: |
+          set -euo pipefail
+          MIGRATE_CID="$(docker compose -f "$COMPOSE_FILE" ps -aq migrate)"
+          test -n "$MIGRATE_CID" || { echo "::error::migrate container ID not found"; exit 1; }
+          MIGRATE_EXIT="$(docker inspect -f '{{.State.ExitCode}}' "$MIGRATE_CID")"
+          test "$MIGRATE_EXIT" -eq 0 || { echo "::error::Migration container exited with $MIGRATE_EXIT"; exit 1; }
+          for svc in postgres pgbouncer redis backend-1 backend-2 nginx; do
+            CID="$(docker compose -f "$COMPOSE_FILE" ps -q "$svc")"
+            test -n "$CID" || { echo "::error::$svc container ID not found"; exit 1; }
+            HEALTH="$(docker inspect -f '{{.State.Health.Status}}' "$CID")"
+            echo "$svc health: $HEALTH"
+            test "$HEALTH" = "healthy" || { echo "::error::$svc is not healthy ($HEALTH)"; exit 1; }
+          done
+
+      - name: Start resource telemetry sampler (~2-4s effective cadence)
+        run: |
+          set -euo pipefail
+          nohup env \
+            COMPOSE_FILE="$COMPOSE_FILE" \
+            OUTPUT_DIR="bench-results" \
+            SAMPLE_INTERVAL_SEC="2" \
+            STAGING_POSTGRES_PASSWORD="$STAGING_POSTGRES_PASSWORD" \
+            bash backend/scripts/staging-telemetry-sampler.sh \
+            > bench-results/sampler.log 2>&1 &
+          echo "$!" > bench-results/.sampler.pid
+          sleep 2
+
+      - name: Execute selected benchmark stage (${{ inputs.stage }})
+        id: bench
+        env:
+          INPUT_STAGE: ${{ inputs.stage }}
+          INPUT_SUSTAINED_MINUTES: ${{ inputs.sustained_minutes }}
+          INPUT_BURST_MINUTES: ${{ inputs.burst_minutes }}
+          INPUT_REPLAY_CHUNKS: ${{ inputs.replay_chunks }}
+        run: |
+          set -euo pipefail
+          STAGE="$INPUT_STAGE"
+          MOUNT_DIR="${PWD}/bench-results:/tmp/bench-results"
+
+          run_load_container() {
+            docker compose -f "$COMPOSE_FILE" --profile loadtest run --rm \
+              -v "$MOUNT_DIR" \
+              load-test node scripts/load-test-50k.js \
+              --target-urls=http://nginx \
+              --allow-remote-staging \
+              --with-redis \
+              "$@"
+          }
+
+          assert_disk_and_health() {
+            local free_mb
+            free_mb="$(df -Pm / | awk 'NR==2{print $4}')"
+            if [ "${free_mb:-0}" -lt 2048 ]; then
+              echo "::error::Insufficient free disk space (${free_mb} MB < 2048 MB floor)."
+              exit 1
+            fi
+            for svc in postgres pgbouncer redis backend-1 backend-2 nginx; do
+              local cid health
+              cid="$(docker compose -f "$COMPOSE_FILE" ps -q "$svc")"
+              test -n "$cid" || { echo "::error::$svc container missing"; exit 1; }
+              health="$(docker inspect -f '{{.State.Health.Status}}' "$cid")"
+              test "$health" = "healthy" || { echo "::error::$svc became $health"; exit 1; }
+            done
+          }
+
+          case "$STAGE" in
+            smoke)
+              run_load_container --orders=20 --riders=15 --capacity=2 --concurrency=4 \
+                --mode=burst --include-mixed-traffic \
+                --output=/tmp/bench-results/load-test-smoke.json
+              ;;
+            baseline)
+              run_load_container --orders=100 --riders=60 --capacity=2 --concurrency=8 \
+                --mode=burst --target-rps=0.58 --include-mixed-traffic \
+                --concurrent-dispatch --recycle-riders \
+                --output=/tmp/bench-results/load-test-baseline.json
+              ;;
+            peak)
+              run_load_container --orders=1000 --riders=120 --capacity=2 --concurrency=20 \
+                --mode=profile --include-mixed-traffic \
+                --concurrent-dispatch --recycle-riders \
+                --output=/tmp/bench-results/load-test-peak-1000.json
+              ;;
+            sustained)
+              MINS="$INPUT_SUSTAINED_MINUTES"
+              if ! [[ "$MINS" =~ ^[0-9]+$ ]] || [ "$MINS" -lt 1 ] || [ "$MINS" -gt 60 ]; then
+                echo "::error::sustained_minutes must be an integer between 1 and 60"
+                exit 1
+              fi
+              ORDERS="$(node -e "console.log(Math.max(10, Math.round(Number(process.argv[1]) * 60 * 2.78)))" "$MINS")"
+              echo "Sustained stage: ${MINS} min @ 2.78 orders/sec => ${ORDERS} orders, 120 recycled riders (concurrent dispatch)"
+              run_load_container --orders="$ORDERS" --riders=120 --capacity=2 --concurrency=20 \
+                --mode=burst --target-rps=2.78 --include-mixed-traffic \
+                --concurrent-dispatch --recycle-riders \
+                --output=/tmp/bench-results/load-test-sustained.json
+              ;;
+            burst)
+              MINS="$INPUT_BURST_MINUTES"
+              if ! [[ "$MINS" =~ ^[0-9]+$ ]] || [ "$MINS" -lt 1 ] || [ "$MINS" -gt 30 ]; then
+                echo "::error::burst_minutes must be an integer between 1 and 30"
+                exit 1
+              fi
+              ORDERS="$(node -e "console.log(Math.max(10, Math.round(Number(process.argv[1]) * 60 * 5.56)))" "$MINS")"
+              echo "Burst stage: ${MINS} min @ 5.56 orders/sec => ${ORDERS} orders, 180 recycled riders (concurrent dispatch)"
+              run_load_container --orders="$ORDERS" --riders=180 --capacity=2 --concurrency=25 \
+                --mode=burst --target-rps=5.56 --include-mixed-traffic \
+                --concurrent-dispatch --recycle-riders \
+                --output=/tmp/bench-results/load-test-burst.json
+              ;;
+            dispatch-concurrency)
+              docker compose -f "$COMPOSE_FILE" --profile loadtest run --rm \
+                -v "$MOUNT_DIR" \
+                -e SIM_ALLOW_NON_LOCAL=true \
+                load-test node scripts/simulate-dispatch.js \
+                --base-url=http://nginx \
+                --orders=500 --riders=250 --capacity=2 --concurrency=20 \
+                --output=/tmp/bench-results/dispatch-concurrency-500.json
+              ;;
+            replay-50k)
+              CHUNKS="$INPUT_REPLAY_CHUNKS"
+              if ! [[ "$CHUNKS" =~ ^[0-9]+$ ]] || [ "$CHUNKS" -lt 1 ] || [ "$CHUNKS" -gt 100 ]; then
+                echo "::error::replay_chunks must be an integer between 1 and 100"
+                exit 1
+              fi
+              assert_disk_and_health
+              echo "Opt-in burst-chunked replay-50k: ${CHUNKS} chunks x 500 orders = $((CHUNKS * 500)) orders (reuses 120 riders in memory; NOT sustained 24h capacity)"
+              run_load_container \
+                --chunks="$CHUNKS" --orders=500 --riders=120 --capacity=2 --concurrency=20 \
+                --mode=burst --target-rps=0 --include-mixed-traffic \
+                --concurrent-dispatch --recycle-riders --min-free-disk-mb=2048 \
+                --output=/tmp/bench-results/load-test-replay-50k.json
+              assert_disk_and_health
+              ;;
+            *)
+              echo "::error::Unknown stage: $STAGE"
+              exit 1
+              ;;
+          esac
+
+      - name: Enforce correctness invariants on benchmark output
+        if: success()
+        run: |
+          set -euo pipefail
+          node -e '
+            const fs = require("fs");
+            const path = require("path");
+            const dir = "bench-results";
+            const files = fs.readdirSync(dir)
+              .filter(f => (f.startsWith("load-test-") || f.startsWith("dispatch-concurrency-")) && f.endsWith(".json"));
+            if (!files.length) { console.error("No benchmark JSON output found"); process.exit(1); }
+            let failed = false;
+            for (const f of files) {
+              const r = JSON.parse(fs.readFileSync(path.join(dir, f), "utf8"));
+              const doubles = r?.outcomes?.doubleAssignments;
+              const caps = r?.outcomes?.capacityViolations;
+              const ok = r.correctnessPassed ?? r.invariantsPassed ?? false;
+              const validInts = Number.isInteger(doubles) && Number.isInteger(caps);
+              console.log(`${f}: ok=${ok} validInts=${validInts} doubleAssignments=${doubles} capacityViolations=${caps}`);
+              if (!ok || !validInts || doubles > 0 || caps > 0) failed = true;
+            }
+            if (failed) process.exit(1);
+          '
+
+      - name: Stop telemetry sampler and capture final logs & summary
+        if: always()
+        env:
+          STAGE: ${{ inputs.stage }}
+        run: |
+          touch bench-results/.stop-sampler
+          if [ -f bench-results/.sampler.pid ]; then
+            PID="$(cat bench-results/.sampler.pid)"
+            for _ in $(seq 1 30); do
+              if ! kill -0 "$PID" 2>/dev/null; then break; fi
+              sleep 0.5
+            done
+            if kill -0 "$PID" 2>/dev/null; then
+              echo "Sampler PID $PID still running after 15s; sending SIGTERM" >&2
+              kill "$PID" 2>/dev/null || true
+              sleep 1
+            fi
+          fi
+          curl -fsS http://127.0.0.1:5080/health > bench-results/health-after.json 2>/dev/null || true
+          docker compose -f "$COMPOSE_FILE" ps -a > bench-results/compose-ps-after.txt 2>/dev/null || true
+          docker compose -f "$COMPOSE_FILE" logs --no-color > bench-results/containers.log 2>/dev/null || true
+          grep -iE "error|fail|exception|unhealthy|fatal" bench-results/containers.log > bench-results/errors.log 2>/dev/null || true
+          node -e '
+            const fs = require("fs");
+            const path = require("path");
+            const dir = "bench-results";
+            const lines = ["## Staging Capacity Benchmark Summary", ""];
+            lines.push(`- **Stage:** \`${process.env.STAGE}\``);
+            lines.push(`- **Commit:** \`${process.env.GITHUB_SHA}\``);
+            lines.push(`- **Telemetry:** \`~2-4s\` effective interval (2s sleep + docker stats latency).`);
+            lines.push(`- **Disclaimer:** Single-VM ephemeral GitHub Actions runner (\`4 vCPU / 16 GB\`) with 2 backend replicas + PgBouncer + Redis + Postgres 16. Not a distributed multi-AZ production cluster.`);
+            lines.push("");
+            const allFiles = fs.readdirSync(dir);
+            const jsonFiles = allFiles.filter(f => (f.startsWith("load-test-") || f.startsWith("dispatch-concurrency-")) && f.endsWith(".json"));
+            for (const f of jsonFiles) {
+              const r = JSON.parse(fs.readFileSync(path.join(dir, f), "utf8"));
+              lines.push(`### \`${f}\` (${r.benchmarkType || "dispatch-simulation"})`);
+              lines.push("```json");
+              lines.push(JSON.stringify({
+                benchmarkType: r.benchmarkType,
+                benchmarks: r.benchmarks,
+                outcomes: r.outcomes,
+                timing: {
+                  seedElapsedMs: r.latency?.seedElapsedMs,
+                  activeProcessingMs: r.latency?.activeProcessingMs,
+                  wallClockMs: r.latency?.wallClockMs,
+                },
+                latency: r.latency || r.timing,
+                queueLag: r.queueLag,
+                correctnessPassed: r.correctnessPassed ?? r.invariantsPassed,
+                disclaimer: r.disclaimer,
+              }, null, 2));
+              lines.push("```");
+            }
+            const md = lines.join("\n") + "\n";
+            fs.writeFileSync(path.join(dir, "summary.md"), md);
+            if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, md);
+          ' || echo "::warning::Failed to generate summary.md" >&2
+          # Defensive cleanup: remove any sensitive file types recursively before artifact upload.
+          find bench-results -type f \( -name "*.env" -o -name "*.env.*" -o -name "*.dump" -o -name "*.sql" -o -name "*.pem" -o -name "*.key" \) -delete || true
+
+      - name: Upload benchmark artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: staging-bench-${{ inputs.stage }}-${{ github.run_id }}
+          retention-days: 14
+          if-no-files-found: warn
+          path: |
+            bench-results/
+            !bench-results/**/*.env
+            !bench-results/**/*.env.*
+            !bench-results/**/*.dump
+            !bench-results/**/*.sql
+            !bench-results/**/*.pem
+            !bench-results/**/*.key
+            !bench-results/.sampler.pid
+            !bench-results/.stop-sampler
+
+      - name: Tear down isolated Docker staging stack
+        if: always()
+        run: |
+          docker compose -f "$COMPOSE_FILE" down -v --remove-orphans || true
