@@ -143,9 +143,34 @@ jobs:
           for svc in postgres pgbouncer redis backend-1 backend-2 nginx; do
             CID="$(docker compose -f "$COMPOSE_FILE" ps -q "$svc")"
             test -n "$CID" || { echo "::error::$svc container ID not found"; exit 1; }
-            HEALTH="$(docker inspect -f '{{.State.Health.Status}}' "$CID")"
-            echo "$svc health: $HEALTH"
-            test "$HEALTH" = "healthy" || { echo "::error::$svc is not healthy ($HEALTH)"; exit 1; }
+            DEADLINE=$(( $(date +%s) + 60 ))
+            STATUS=""
+            HEALTH=""
+            while true; do
+              STATE_AND_HEALTH="$(docker inspect -f '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$CID")"
+              STATUS="${STATE_AND_HEALTH%% *}"
+              HEALTH="${STATE_AND_HEALTH#* }"
+              if [ "$STATUS" != "running" ]; then
+                echo "$svc status: $STATUS, health: $HEALTH"
+                echo "::error::$svc is not running (status=$STATUS, health=$HEALTH)"
+                exit 1
+              fi
+              if [ "$HEALTH" = "healthy" ]; then
+                echo "$svc health: $HEALTH"
+                break
+              fi
+              if [ "$HEALTH" = "unhealthy" ] || [ "$HEALTH" = "none" ]; then
+                echo "$svc health: $HEALTH"
+                echo "::error::$svc is not healthy (status=$STATUS, health=$HEALTH)"
+                exit 1
+              fi
+              if [ "$(date +%s)" -ge "$DEADLINE" ]; then
+                echo "$svc health: $HEALTH"
+                echo "::error::$svc did not become healthy within 60s (status=$STATUS, health=$HEALTH)"
+                exit 1
+              fi
+              sleep 2
+            done
           done
 
       - name: Start resource telemetry sampler (~2-4s effective cadence)
