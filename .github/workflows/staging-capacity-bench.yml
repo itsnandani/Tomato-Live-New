@@ -200,6 +200,7 @@ jobs:
 
           run_load_container() {
             docker compose -f "$COMPOSE_FILE" --profile loadtest run --rm \
+              --user "$(id -u):$(id -g)" \
               -v "$MOUNT_DIR" \
               load-test node scripts/load-test-50k.js \
               --target-urls=http://nginx \
@@ -270,6 +271,7 @@ jobs:
               ;;
             dispatch-concurrency)
               docker compose -f "$COMPOSE_FILE" --profile loadtest run --rm \
+                --user "$(id -u):$(id -g)" \
                 -v "$MOUNT_DIR" \
                 -e SIM_ALLOW_NON_LOCAL=true \
                 load-test node scripts/simulate-dispatch.js \
